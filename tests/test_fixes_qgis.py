@@ -14,7 +14,7 @@ spec = importlib.util.spec_from_file_location('keystone_under_test', plugin_root
 package = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = package
 spec.loader.exec_module(package)
-from qgis.core import QgsApplication, QgsCoordinateReferenceSystem, QgsFeature, QgsFieldConstraints, QgsGeometry, QgsPointXY, QgsPrintLayout
+from qgis.core import QgsApplication, QgsCoordinateReferenceSystem, QgsEditorWidgetSetup, QgsFeature, QgsFieldConstraints, QgsGeometry, QgsPointXY, QgsPrintLayout
 from qgis.core import QgsProject, QgsRectangle, QgsVectorLayer
 from qgis.gui import QgsGui, QgsMapCanvas, QgsMessageBar
 from qgis.PyQt.QtGui import QAction
@@ -147,6 +147,114 @@ class KeystoneFixesTests(unittest.TestCase):
         QTest.keyClicks(editor, 'valid')
         self.assertTrue(self.pane.apply())
         self.assertEqual(layer.getFeature(fid)['name'], 'valid')
+
+    def test_unchecked_layers_are_left_out_of_the_attribute_list(self):
+        shown = self.layer('Shown')
+        hidden = self.layer('Hidden')
+        shown.selectAll()
+        hidden.selectAll()
+        self.project.layerTreeRoot().findLayer(hidden.id()).setItemVisibilityChecked(False)
+        settings = Mock()
+        settings.value.return_value = True
+        with patch.object(A, 'QgsSettings', return_value=settings):
+            self.pane = A.AttributesPane(self.iface)
+        self.win.show()
+        self.pane.show()
+        self.pane.refresh()
+        names = [self.pane.tree.topLevelItem(i).text(0)
+                 for i in range(self.pane.tree.topLevelItemCount())]
+        self.assertTrue(any(name.startswith('Shown') for name in names), names)
+        self.assertFalse(any(name.startswith('Hidden') for name in names), names)
+
+    def test_the_next_feature_reuses_the_open_form(self):
+        layer = self.layer()
+        fids = [feature.id() for feature in layer.getFeatures()]
+        settings = Mock()
+        settings.value.return_value = True
+        with patch.object(A, 'QgsSettings', return_value=settings):
+            self.pane = A.AttributesPane(self.iface)
+        self.pane._show_feature(layer, fids[0])
+        form = self.pane.form
+        self.pane._show_feature(layer, fids[1])
+        self.assertIs(self.pane.form, form)
+        self.assertEqual(self.pane.form_fid, fids[1])
+        self.assertEqual(form.feature().id(), fids[1])
+
+    def test_a_record_dropdown_shows_the_name_and_loads_the_list_on_open(self):
+        from qgis.PyQt.QtWidgets import QComboBox, QLineEdit
+        records = QgsVectorLayer(
+            'None?field=GlobalID:string&field=Name:string', 'Records', 'memory')
+        self.assertTrue(records.isValid(), records.error().message())
+        for key, name in (('aaa', 'Deed A'), ('bbb', 'Deed B'), ('ccc', 'Deed C')):
+            feature = QgsFeature(records.fields())
+            feature['GlobalID'] = key
+            feature['Name'] = name
+            records.dataProvider().addFeatures([feature])
+        self.project.addMapLayer(records)
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=name:string&field=CreatedByRecord:string',
+            'Parcels', 'memory')
+        for key, name in (('aaa', 'one'), ('bbb', 'two')):
+            feature = QgsFeature(layer.fields())
+            feature['name'] = name
+            feature['CreatedByRecord'] = key
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(0, 0)))
+            layer.dataProvider().addFeatures([feature])
+        self.project.addMapLayer(layer)
+        index = layer.fields().indexOf('CreatedByRecord')
+        layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup('ValueRelation', {
+            'Layer': records.id(), 'Key': 'GlobalID', 'Value': 'Name',
+            'AllowNull': True, 'OrderByValue': True}))
+        layer.startEditing()
+        fids = {feature['name']: feature.id() for feature in layer.getFeatures()}
+        settings = Mock()
+        settings.value.return_value = True
+        with patch.object(A, 'QgsSettings', return_value=settings):
+            self.pane = A.AttributesPane(self.iface)
+        self.win.show()
+        self.pane.show()
+        self.pane._show_feature(layer, fids['one'])
+        form = self.pane.form
+        box = self.pane._relation_boxes['CreatedByRecord']
+        edit = form.findChild(QLineEdit, 'CreatedByRecord')
+        self.assertIsInstance(box, QComboBox)
+        self.assertEqual(box.currentText(), 'Deed A')
+        self.assertEqual(box.count(), 1)
+        self.assertEqual(edit.text(), 'aaa')
+        self.assertTrue(edit.isHidden())
+        self.assertEqual(layer.editorWidgetSetup(index).type(), 'ValueRelation')
+        self.assertNotIn((records.id(), 'GlobalID', 'Name'), A._RELATION_ROWS)
+        self.pane._show_feature(layer, fids['two'])
+        self.assertIs(self.pane.form, form)
+        self.assertEqual(box.currentText(), 'Deed B')
+        self.assertEqual(box.count(), 1)
+        self.assertEqual(edit.text(), 'bbb')
+        box.showPopup()
+        box.hidePopup()
+        self.assertGreaterEqual(box.count(), 3)
+        box.setCurrentText('Deed C')
+        self.assertEqual(edit.text(), 'ccc')
+        self.assertTrue(self.pane.apply())
+        self.assertEqual(layer.getFeature(fids['two'])['CreatedByRecord'], 'ccc')
+
+    def test_the_selection_chip_skips_a_layer_with_no_spatial_index(self):
+        from qgis.PyQt.QtCore import QPoint
+        from qgis.core import Qgis
+        from keystone_under_test import explore
+        near = self.layer('Near', 'pin')
+        self.canvas.setDestinationCrs(near.crs())
+        self.canvas.setLayers([near])
+        self.canvas.setExtent(QgsRectangle(-5, -5, 5, 5))
+        self.canvas.resize(400, 300)
+        self.win.show()
+        self.app.processEvents()
+        pixel = self.canvas.getCoordinateTransform().transform(QgsPointXY(0, 0))
+        point = QPoint(int(pixel.x()), int(pixel.y()))
+        hits = explore.features_at(self.canvas, point, indexed_only=True)
+        if near.hasSpatialIndex() == Qgis.SpatialIndexPresence.NotPresent:
+            self.assertFalse(hits)
+        else:
+            self.assertTrue(hits)
 
     def test_existing_invalid_value_does_not_trap_a_user_who_has_not_edited_it(self):
         layer, _, node = self.attributes(True)
@@ -281,6 +389,71 @@ class KeystoneFixesTests(unittest.TestCase):
         first = self.layer('First address layer', 'fulladdr')
         second = self.layer('Second address layer', 'fulladdr')
         self.assertEqual({layer.id() for layer, _ in locate._address_layers()}, {first.id(), second.id()})
+
+    def test_a_click_skips_layers_the_caller_rejects_and_reads_the_label_field(self):
+        from qgis.PyQt.QtCore import QPoint
+        from keystone_under_test import explore
+        near = self.layer('Near', 'pin')
+        near.setDisplayExpression('"pin"')
+        skipped = self.layer('Skipped', 'pin')
+        self.canvas.setDestinationCrs(near.crs())
+        self.canvas.setLayers([near, skipped])
+        self.canvas.setExtent(QgsRectangle(-5, -5, 5, 5))
+        self.canvas.resize(400, 300)
+        self.win.show()
+        self.app.processEvents()
+        pixel = self.canvas.getCoordinateTransform().transform(QgsPointXY(0, 0))
+        from keystone_under_test import selection_chip
+        self.assertTrue(selection_chip._selectable(near))
+        self.assertTrue(explore.features_at(
+            self.canvas, QPoint(int(pixel.x()), int(pixel.y())),
+            selection_chip._selectable))
+        hits = explore.features_at(
+            self.canvas, QPoint(int(pixel.x()), int(pixel.y())),
+            lambda layer: layer.name() == 'Near')
+        self.assertTrue(hits)
+        self.assertTrue(all(layer.name() == 'Near' for layer, _f in hits))
+        self.assertEqual(hits[0][1]['pin'], 'before 0')
+
+    def test_parcel_search_matches_the_whole_number_before_a_piece_of_it(self):
+        layer = QgsVectorLayer(
+            'Polygon?crs=EPSG:3857&field=ParcelNumber:string', 'Parcels', 'memory')
+        for number, x in (('25-3S-15-00213-001', 0), ('25-3S-15-00213-002', 10)):
+            feature = QgsFeature(layer.fields())
+            feature['ParcelNumber'] = number
+            feature.setGeometry(QgsGeometry.fromPolygonXY([[
+                QgsPointXY(x, 0), QgsPointXY(x + 5, 0), QgsPointXY(x + 5, 5),
+                QgsPointXY(x, 5), QgsPointXY(x, 0)]]))
+            layer.dataProvider().addFeatures([feature])
+        self.project.addMapLayer(layer)
+        pane = locate.LocatePane(self.iface)
+        try:
+            exact = pane.find_parcels('25-3S-15-00213-001')
+            self.assertEqual(len(exact), 1)
+            self.assertIn('25-3S-15-00213-001', exact[0][0])
+            piece = pane.find_parcels('00213')
+            self.assertEqual(len(piece), 2)
+        finally:
+            pane.stop()
+            pane.deleteLater()
+
+    def test_locate_selects_the_feature_it_opens(self):
+        from qgis.PyQt.QtCore import Qt
+        from qgis.PyQt.QtWidgets import QTreeWidgetItem
+        layer = self.layer('Schools', 'name')
+        layer.setDisplayExpression('"name"')
+        feature = next(layer.getFeatures())
+        pane = locate.LocatePane(self.iface)
+        try:
+            item = QTreeWidgetItem(['School'])
+            item.setData(0, Qt.ItemDataRole.UserRole,
+                         ('feature', layer.id(), [feature.id()]))
+            pane.go_to(item)
+            self.iface.setActiveLayer.assert_called_with(layer)
+            self.assertEqual(layer.selectedFeatureIds(), [feature.id()])
+        finally:
+            pane.stop()
+            pane.deleteLater()
 
     def test_selection_chip_lists_layer_names(self):
         from keystone_under_test import selection_chip as chip

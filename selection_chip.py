@@ -59,10 +59,15 @@ def menu_labels(hits):
 
 
 def _selectable(layer):
-    try:
-        return bool(layer.flags() & QgsMapLayer.LayerFlag.Selectable)
-    except AttributeError:   # older enum spelling
-        return bool(layer.flags() & QgsMapLayer.Selectable)
+    """True when features of ``layer`` can be selected.
+
+    QGIS 4.2 has no per-layer Selectable flag (only Identifiable, Removable,
+    Searchable, Private). Missing flag means the layer is selectable.
+    """
+    flag = getattr(QgsMapLayer.LayerFlag, "Selectable", None)
+    if flag is None:
+        return True
+    return bool(layer.flags() & flag)
 
 
 def _pos(event):
@@ -128,13 +133,48 @@ class SelectionChip(QObject):
             pos = _pos(event)
             if (pos - press).manhattanLength() <= CLICK_TOLERANCE:
                 # After QGIS's own Select tool has handled the click.
-                QTimer.singleShot(0, lambda: self._clicked(pos))
+                self._after_highlight(pos)
         return False
+
+    def _after_highlight(self, pos):
+        """Look for overlapping features once the selection has been drawn.
+
+        Scanning every layer here used to run before the map could paint.
+        """
+        if sip.isdeleted(self.canvas):
+            return
+
+        def go(*_):
+            if go.ran or sip.isdeleted(self.canvas):
+                return
+            if self.canvas.isDrawing():
+                QTimer.singleShot(100, go)
+                return
+            go.tries += 1
+            if not go.painted and go.tries < 8:
+                QTimer.singleShot(100, go)
+                return
+            go.ran = True
+            try:
+                self.canvas.mapCanvasRefreshed.disconnect(painted)
+            except (TypeError, RuntimeError):
+                pass
+            self._clicked(pos)
+
+        def painted(*_):
+            go.painted = True
+            go()
+
+        go.ran = False
+        go.tries = 0
+        go.painted = False
+        self.canvas.mapCanvasRefreshed.connect(painted)
+        QTimer.singleShot(100, go)
 
     def _clicked(self, pos):
         if sip.isdeleted(self.canvas) or not self._select_tool_active():
             return
-        self.hits = features_at(self.canvas, pos, _selectable)
+        self.hits = features_at(self.canvas, pos, _selectable, indexed_only=True)
         if not self.hits:
             return
         if not self._qgis_picked_a_hit():

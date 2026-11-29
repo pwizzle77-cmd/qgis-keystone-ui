@@ -1,5 +1,5 @@
-"""Attributes pane, like ArcGIS Pro's: the selected features of every map
-layer in a list, and the fields of the one picked in that list stacked
+"""Attributes pane, like ArcGIS Pro's: the selected features of every
+checked map layer in a list, and the fields of the one picked in that list stacked
 vertically for quick editing.
 
 * The list groups the selected features by layer ("Parcels (3)"), each
@@ -18,17 +18,18 @@ vertically for quick editing.
 """
 
 from qgis.core import (
-    Qgis, QgsExpression, QgsExpressionContext, QgsExpressionContextUtils,
-    QgsFeatureRequest, QgsMessageLog, QgsProject, QgsSettings, QgsVectorLayer,
+    Qgis, QgsEditorWidgetSetup, QgsExpression, QgsExpressionContext,
+    QgsExpressionContextUtils, QgsFeatureRequest, QgsMessageLog, QgsProject,
+    QgsSettings, QgsValueRelationFieldFormatter, QgsVectorLayer,
 )
 from qgis.gui import QgsAttributeEditorContext, QgsAttributeForm, QgsEditorWidgetWrapper
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QEvent, QObject, Qt, QTimer
 from qgis.PyQt.QtGui import QAction
 from qgis.PyQt.QtWidgets import (
-    QApplication, QCheckBox, QDockWidget, QLabel, QScrollArea, QSplitter,
-    QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
-    QWidget,
+    QApplication, QCheckBox, QComboBox, QDockWidget, QLabel, QLineEdit,
+    QScrollArea, QSizePolicy, QSplitter, QToolButton, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QHBoxLayout, QWidget,
 )
 
 from .util import pro_icon, tr
@@ -49,6 +50,171 @@ FID_ROLE = Qt.ItemDataRole.UserRole + 1
 
 def _layer_editable(layer):
     return layer.supportsEditing() and not layer.readOnly()
+
+
+# (related layer id, key field, value field) -> [(key, label), ...]
+# shortcut: cached for the QGIS session, reload Keystone after records are added.
+_RELATION_ROWS = {}
+_SLOW_WIDGETS = {"ValueRelation", "RelationReference"}
+
+
+def _blank(value):
+    return value is None or value == ""
+
+
+def _text_lookups(layer):
+    """Build the form with a text field where the layer uses a lookup list.
+
+    The layer's own setup is restored before this returns. The form keeps the
+    text fields it just created. A value-relation combo refills every related
+    row on each feature (the record list is tens of thousands of rows).
+    """
+    saved = []
+    plain = QgsEditorWidgetSetup("TextEdit", {})
+    for index in range(layer.fields().count()):
+        setup = layer.editorWidgetSetup(index)
+        if setup.type() in _SLOW_WIDGETS:
+            saved.append((index, setup))
+            layer.setEditorWidgetSetup(index, plain)
+    return saved
+
+
+def _restore_setups(layer, saved):
+    for index, setup in saved:
+        layer.setEditorWidgetSetup(index, setup)
+
+
+def _one_relation(config, column, value):
+    """The related row whose ``column`` equals ``value``, or None."""
+    if _blank(value) or not column:
+        return None
+    related = QgsValueRelationFieldFormatter.resolveLayer(
+        config, QgsProject.instance())
+    if related is None:
+        return None
+    fields = related.fields()
+    request = QgsFeatureRequest()
+    request.setFilterExpression("%s = %s" % (
+        QgsExpression.quotedColumnRef(column), QgsExpression.quotedValue(value)))
+    request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
+    request.setSubsetOfAttributes([i for i in (
+        fields.indexFromName(config.get("Key") or ""),
+        fields.indexFromName(config.get("Value") or "")) if i >= 0])
+    request.setLimit(1)
+    return next(related.getFeatures(request), None)
+
+
+def _relation_rows(config):
+    """Every key and label for a value-relation setup, fetched once."""
+    ident = (str(config.get("Layer")), config.get("Key"), config.get("Value"))
+    cached = _RELATION_ROWS.get(ident)
+    if cached is not None:
+        return cached
+    related = QgsValueRelationFieldFormatter.resolveLayer(
+        config, QgsProject.instance())
+    rows = []
+    if related is not None:
+        key_name = config.get("Key") or ""
+        value_name = config.get("Value") or ""
+        fields = related.fields()
+        request = QgsFeatureRequest()
+        request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
+        request.setSubsetOfAttributes([i for i in (
+            fields.indexFromName(key_name), fields.indexFromName(value_name))
+            if i >= 0])
+        for feature in related.getFeatures(request):
+            label = feature[value_name]
+            rows.append((feature[key_name],
+                         "" if label is None else str(label)))
+        if config.get("OrderByValue", True):
+            rows.sort(key=lambda row: row[1].casefold())
+    _RELATION_ROWS[ident] = rows
+    return rows
+
+
+class _RelationBox(QComboBox):
+    """The current related row, with the full list loaded on open."""
+
+    def __init__(self, config, edit):
+        super().__init__(edit.parentWidget())
+        self.setObjectName("relation:" + edit.objectName())
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumContentsLength(1)
+        self.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._config = config
+        self._edit = edit
+        self._loaded = False
+        self._filling = False
+        self.currentIndexChanged.connect(self._picked)
+
+    def show_current(self, key, name):
+        self._filling = True
+        if not self._loaded:
+            self.clear()
+            label = name or (tr("(no selection)") if _blank(key) else str(key))
+            self.addItem(label, key)
+            self.setCurrentIndex(0)
+        else:
+            index = self.findData(key)
+            if index < 0:
+                self.addItem(name or str(key), key)
+                index = self.count() - 1
+            self.setCurrentIndex(index)
+        self._filling = False
+
+    def showPopup(self):  # noqa: N802 (Qt API name)
+        if not self._loaded:
+            self._load()
+        super().showPopup()
+
+    def _load(self):
+        current = self.currentData()
+        self._filling = True
+        self.clear()
+        if self._config.get("AllowNull", True):
+            self.addItem(tr("(no selection)"), None)
+        for key, name in _relation_rows(self._config):
+            self.addItem(name or str(key), key)
+        self._loaded = True
+        index = self.findData(current)
+        if index < 0 and not _blank(current):
+            self.addItem(str(current), current)
+            index = self.count() - 1
+        self.setCurrentIndex(index)
+        self._filling = False
+
+    def _picked(self, _index):
+        if self._filling:
+            return
+        key = self.currentData()
+        self._edit.setText("" if _blank(key) else str(key))
+
+
+def _place_relation_box(edit, box):
+    """Put ``box`` where ``edit`` is. ``edit`` stays in the form and holds the key."""
+    parent = edit.parentWidget()
+    while parent is not None:
+        layout = parent.layout()
+        if layout is not None and layout.indexOf(edit) != -1:
+            layout.replaceWidget(edit, box)
+            edit.hide()
+            return True
+        parent = parent.parentWidget()
+    return False
+
+
+def layer_is_checked(layer):
+    """True when the layer's box is checked, and every group above it too."""
+    root = QgsProject.instance().layerTreeRoot()
+    node = root.findLayer(layer.id())
+    if node is None:
+        return False
+    while node is not None and node.parent() is not None:
+        if not node.itemVisibilityChecked():
+            return False
+        node = node.parent()
+    return True
 
 
 class _EditOnClick(QObject):
@@ -83,6 +249,7 @@ class AttributesPane(QDockWidget):
         self.form = None
         self.form_layer = None
         self.form_fid = None
+        self._relation_boxes = {}
         self._form_pending = False
         self._opening = False  # a select tool / dialog made the selection
         self._dirty = False    # selection changed while the pane was hidden
@@ -151,6 +318,7 @@ class AttributesPane(QDockWidget):
         project = QgsProject.instance()
         project.layersAdded.connect(self._watch)
         project.layersWillBeRemoved.connect(self._unwatch)
+        project.layerTreeRoot().visibilityChanged.connect(self._map_changed)
         self._watch(project.mapLayers().values())
         self._auto_toggled(self.auto.isChecked())
         self.refresh()
@@ -196,7 +364,8 @@ class AttributesPane(QDockWidget):
         self.click_filter.stop()
         project = QgsProject.instance()
         for signal, slot in ((project.layersAdded, self._watch),
-                             (project.layersWillBeRemoved, self._unwatch)):
+                             (project.layersWillBeRemoved, self._unwatch),
+                             (project.layerTreeRoot().visibilityChanged, self._map_changed)):
             try:
                 signal.disconnect(slot)
             except (TypeError, RuntimeError) as err:
@@ -212,6 +381,9 @@ class AttributesPane(QDockWidget):
     def _selection_changed(self, *_):
         if not self.isVisible() and self._made_by_select_tool():
             self._opening = True
+        self.refresh_timer.start()
+
+    def _map_changed(self, *_):
         self.refresh_timer.start()
 
     def _made_by_select_tool(self):
@@ -242,6 +414,8 @@ class AttributesPane(QDockWidget):
         for layer in self.layers:
             if sip.isdeleted(layer) or layer.selectedFeatureCount() == 0:
                 continue
+            if not layer_is_checked(layer):
+                continue
             count = layer.selectedFeatureCount()
             total += count
             node = QTreeWidgetItem([f"{layer.name()} ({count})"])
@@ -254,6 +428,11 @@ class AttributesPane(QDockWidget):
                 QgsExpressionContextUtils.globalProjectLayerScopes(layer))
             request = QgsFeatureRequest().setFilterFids(
                 layer.selectedFeatureIds()[:MAX_LISTED])
+            if not expression.needsGeometry():
+                request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
+            indexes = [layer.fields().indexFromName(name)
+                       for name in expression.referencedColumns()]
+            request.setSubsetOfAttributes([i for i in indexes if i >= 0])
             for feature in layer.getFeatures(request):
                 context.setFeature(feature)
                 label = expression.evaluate(context)
@@ -315,6 +494,7 @@ class AttributesPane(QDockWidget):
         self.form = None
         self.form_layer = None
         self.form_fid = None
+        self._relation_boxes = {}
         self.scroll.takeWidget()
 
     def _context(self):
@@ -323,6 +503,49 @@ class AttributesPane(QDockWidget):
         context.setMapCanvas(self.canvas)
         context.setMainMessageBar(self.iface.messageBar())
         return context
+
+    def _new_form(self, layer, feature):
+        saved = _text_lookups(layer)
+        try:
+            return QgsAttributeForm(layer, feature, self._context())
+        finally:
+            # Restoring the lookup widget notifies the form, which would
+            # rebuild the combo we just avoided.
+            layer.blockSignals(True)
+            try:
+                _restore_setups(layer, saved)
+            finally:
+                layer.blockSignals(False)
+
+    def _show_relation_names(self, layer, feature):
+        """Show each value relation as its label. The hidden text field keeps the key."""
+        if self.form is None or sip.isdeleted(self.form) or self.form_fid is None:
+            return
+        for index in range(layer.fields().count()):
+            setup = layer.editorWidgetSetup(index)
+            if setup.type() != "ValueRelation":
+                continue
+            field_name = layer.fields().at(index).name()
+            edit = self.form.findChild(QLineEdit, field_name)
+            if edit is None:
+                continue
+            config = setup.config()
+            key = feature[index]
+            found = _one_relation(config, config.get("Key") or "", key)
+            name = ""
+            if found is not None:
+                raw = found[config.get("Value")]
+                name = "" if raw is None else str(raw)
+            elif not _blank(key):
+                name = str(key)
+            box = self._relation_boxes.get(field_name)
+            if box is None or sip.isdeleted(box):
+                box = _RelationBox(config, edit)
+                if not _place_relation_box(edit, box):
+                    box.deleteLater()
+                    continue
+                self._relation_boxes[field_name] = box
+            box.show_current(key, name)
 
     def _set_form(self, form, layer, fid):
         self._clear_form()
@@ -333,15 +556,34 @@ class AttributesPane(QDockWidget):
 
     def _show_feature(self, layer, fid):
         feature = layer.getFeature(fid)
-        form = QgsAttributeForm(layer, feature, self._context())
+        form = self.form
+        # Keep this form. Value-relation lists load when their dropdown opens.
+        if (form is not None and not sip.isdeleted(form)
+                and self.form_layer is layer and self.form_fid is not None
+                and hasattr(form, "setFeature")):
+            form.blockSignals(True)
+            form.setFeature(feature)
+            form.blockSignals(False)
+            self.form_fid = fid
+            self._show_relation_names(layer, feature)
+            self._update_hint()
+            return
+        form = self._new_form(layer, feature)
         form.widgetValueChanged.connect(self._value_changed)
         self._set_form(form, layer, fid)
+        self._show_relation_names(layer, feature)
 
     def _show_multi(self, layer):
-        form = QgsAttributeForm(layer, layer.getFeature(
-            layer.selectedFeatureIds()[0]), self._context())
+        ids = layer.selectedFeatureIds()
+        form = self.form
+        if (form is not None and not sip.isdeleted(form)
+                and self.form_layer is layer and self.form_fid is None
+                and hasattr(form, "setMultiEditFeatureIds")):
+            form.setMultiEditFeatureIds(ids)
+            return
+        form = self._new_form(layer, layer.getFeature(ids[0]))
         form.setMode(QgsAttributeEditorContext.Mode.MultiEditMode)
-        form.setMultiEditFeatureIds(layer.selectedFeatureIds())
+        form.setMultiEditFeatureIds(ids)
         self._set_form(form, layer, None)
 
     def _update_hint(self):

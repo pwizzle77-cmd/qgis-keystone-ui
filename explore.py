@@ -224,10 +224,46 @@ class ExploreTool(QgsMapToolPan):
         if self.canvas().mapTool() is self:
             self.canvas().unsetMapTool(self)
 
-def features_at(canvas, pos, accept=None):
+def hit_request(layer, rect):
+    """Features whose geometry meets ``rect``, plus the label fields only.
+
+    A click used to read every attribute of every feature in the box.
+    """
+    request = QgsFeatureRequest().setFilterRect(rect)
+    try:
+        request.setFlags(QgsFeatureRequest.Flag.ExactIntersect)
+    except AttributeError:  # older QGIS
+        request.setFlags(QgsFeatureRequest.ExactIntersect)
+    names = []
+    try:
+        names = QgsExpression(layer.displayExpression() or "").referencedColumns()
+    except Exception as err:  # noqa: BLE001 - a broken display expression
+        QgsMessageLog.logMessage(
+            f"explore: display fields for {layer.name()} were skipped: {err!r}",
+            "Keystone", Qgis.MessageLevel.Info)
+    indexes = [layer.fields().indexFromName(name) for name in names]
+    request.setSubsetOfAttributes([i for i in indexes if i >= 0])
+    request.setLimit(MAX_FEATURES)
+    return request
+
+
+def _indexed(layer):
+    """False when the provider says this layer has no spatial index.
+
+    A box query on that layer reads the whole table. Callers that can skip
+    it (the selection chip) do. Unknown still gets queried.
+    """
+    try:
+        return layer.hasSpatialIndex() != Qgis.SpatialIndexPresence.NotPresent
+    except Exception:  # noqa: BLE001 - a layer with no index flag
+        return True
+
+
+def features_at(canvas, pos, accept=None, indexed_only=False):
     """(layer, feature) pairs under the canvas pixel ``pos`` on the visible
     vector layers, top layer first and the nearest feature first within a
-    layer. ``accept(layer)`` may leave layers out."""
+    layer. ``accept(layer)`` may leave layers out. ``indexed_only`` skips a
+    layer the provider says has no spatial index."""
     point = canvas.getCoordinateTransform().toMapCoordinates(
         pos.x(), pos.y())
     radius = QgsMapTool.searchRadiusMU(canvas)
@@ -238,6 +274,10 @@ def features_at(canvas, pos, accept=None):
     out = []
     for layer in canvas.layers():
         if not isinstance(layer, QgsVectorLayer) or not layer.isSpatial():
+            continue
+        if accept is not None and not accept(layer):
+            continue
+        if indexed_only and not _indexed(layer):
             continue
         if not layer.isInScaleRange(canvas.scale()):
             continue
@@ -253,14 +293,14 @@ def features_at(canvas, pos, accept=None):
                 f"explore: skipping {layer.name()}, could not transform the probe area: {err!r}",
                 "Keystone", Qgis.MessageLevel.Info)
             continue
-        request = QgsFeatureRequest().setFilterRect(rect)
         hits = []
-        for feature in layer.getFeatures(request):
+        for feature in layer.getFeatures(hit_request(layer, rect)):
             geom = feature.geometry()
             if geom is None or geom.isEmpty():
                 continue
-            if geom.distance(probe) <= tol:
-                hits.append((geom.distance(probe), feature))
+            distance = geom.distance(probe)
+            if distance <= tol:
+                hits.append((distance, feature))
         hits.sort(key=lambda h: h[0])
         out.extend((layer, f) for _d, f in hits)
         if len(out) >= MAX_FEATURES:

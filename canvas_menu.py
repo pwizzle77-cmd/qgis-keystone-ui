@@ -15,7 +15,7 @@ import re
 
 from qgis.core import (
     Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsFeature,
-    QgsFeatureRequest, QgsGeometry, QgsMessageLog, QgsPointXY, QgsProject,
+    QgsGeometry, QgsMessageLog, QgsPointXY, QgsProject,
     QgsRectangle, QgsVectorLayer, QgsWkbTypes,
 )
 from qgis.gui import QgsMapTool
@@ -24,7 +24,7 @@ from qgis.PyQt.QtCore import QObject
 from qgis.PyQt.QtGui import QAction
 from qgis.PyQt.QtWidgets import QApplication, QInputDialog
 
-from .explore import _label
+from .explore import _label, hit_request
 from .util import pro_icon, tr
 
 SCRATCH_NAME = "Scratch"
@@ -88,7 +88,7 @@ def features_on_layer(canvas, layer, map_point, radius=None):
             "Keystone", Qgis.MessageLevel.Info)
         return []
     hits = []
-    for feature in layer.getFeatures(QgsFeatureRequest().setFilterRect(rect)):
+    for feature in layer.getFeatures(hit_request(layer, rect)):
         geom = feature.geometry()
         if geom is None or geom.isEmpty():
             continue

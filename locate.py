@@ -11,9 +11,10 @@ Type and press Enter. Searched, in this order:
 * **Parcels** — polygon layers with a parcel-number field (ParcelNumber,
   ParcelID, PIN… or Name on a layer called Parcels): the number as typed, with or without the
   section-township-range part.
-* **Other layers** — every other layer on the map, in all of its fields:
-  each word must be in one of the feature's fields ("oak elementary"
-  finds a school named Oak Grove Elementary).
+* **Other layers** — every other layer, in its display field, inside the
+  current map ("oak elementary" finds a school named Oak Grove Elementary).
+  Pick a layer under Search in to search all of its fields, including
+  features off the current map.
 * **OpenStreetMap** — when nothing local matches, a button searches
   OpenStreetMap (Nominatim) for a place or address.
 
@@ -122,6 +123,15 @@ LAYER_LIMIT = 10          # results per layer when searching all layers
 # Web services are left out of the all-layers search (each search would be a
 # request per layer); picking one under Search in still searches it.
 REMOTE_PROVIDERS = ("WFS", "wfs", "arcgisfeatureserver", "oapif", "vectortile")
+
+
+def _display_fields(layer):
+    """Field names the layer uses as its label, when that is a real field."""
+    try:
+        names = QgsExpression(layer.displayExpression() or "").referencedColumns()
+    except Exception:  # noqa: BLE001 - a broken display expression
+        return []
+    return [name for name in names if layer.fields().indexFromName(name) >= 0]
 
 
 def _searchable_fields(layer):
@@ -324,9 +334,22 @@ class LocatePane(QDockWidget):
             return [(text, ("point", point))]
         return []
 
-    def _query(self, layer, expression, label, limit=MAX_RESULTS):
+    def _query(self, layer, expression, label, limit=MAX_RESULTS, extent=None):
+        """Attribute matches only. Geometry is not read."""
         request = QgsFeatureRequest().setFilterExpression(expression)
+        request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
         request.setLimit(limit)
+        # shortcut: the all-layers pass stays inside the current map, pick the layer to search the whole table
+        if extent is not None and not extent.isEmpty():
+            try:
+                rect = QgsCoordinateTransform(
+                    self.canvas.mapSettings().destinationCrs(), layer.crs(),
+                    QgsProject.instance()).transformBoundingBox(extent)
+                request.setFilterRect(rect)
+            except Exception as err:  # noqa: BLE001 - an odd CRS
+                QgsMessageLog.logMessage(
+                    f"locate: {layer.name()} was searched without the map extent: {err!r}",
+                    "Keystone", Qgis.MessageLevel.Info)
         out = []
         for feature in layer.getFeatures(request):
             out.append((label(feature), ("feature", layer.id(),
@@ -377,6 +400,7 @@ class LocatePane(QDockWidget):
         names = {}
         request = QgsFeatureRequest().setFilterExpression(
             _all_words(expr, words))
+        request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
         request.setLimit(2000)
         for feature in layer.getFeatures(request):
             ctx.setFeature(feature)
@@ -403,17 +427,35 @@ class LocatePane(QDockWidget):
             if field is None:
                 continue
             column = QgsExpression.quotedColumnRef(field)
-            expr = (f"to_string({column}) ILIKE "
-                    f"{QgsExpression.quotedString('%' + token + '%')}")
-            out += self._query(
-                layer, expr,
-                lambda f, fld=field, lyr=layer:
-                f"{f.attribute(fld)}  ({lyr.name()})")
+            quoted = QgsExpression.quotedString(token)
+            # A bare comparison can use an index. to_string() cannot, so it
+            # is only for a number field. A short piece of the number falls
+            # through to the contains search.
+            kind = (layer.fields().field(field).typeName() or "").lower()
+            exact = (f"{column} = {quoted}" if kind in (
+                "string", "text", "varchar", "nvarchar", "char", "qstring")
+                else f"to_string({column}) = {quoted}")
+            contains = (f"to_string({column}) ILIKE "
+                        f"{QgsExpression.quotedString('%' + token + '%')}")
+
+            def label(f, fld=field, lyr=layer):
+                return f"{f.attribute(fld)}  ({lyr.name()})"
+
+            try:
+                found = self._query(layer, exact, label)
+            except Exception as err:  # noqa: BLE001 - field type rejects '='
+                QgsMessageLog.logMessage(
+                    f"locate: exact parcel match on {layer.name()} skipped: {err!r}",
+                    "Keystone", Qgis.MessageLevel.Info)
+                found = []
+            if not found:
+                found = self._query(layer, contains, label)
+            out += found
             if len(out) >= MAX_RESULTS:
                 break
         return out[:MAX_RESULTS]
 
-    def find_in_layer(self, layer, text, field="", limit=LAYER_LIMIT):
+    def find_in_layer(self, layer, text, field="", limit=LAYER_LIMIT, extent=None):
         """Features of one layer whose field (or any field) holds every word."""
         words = _words(text)
         fields = [field] if field else _searchable_fields(layer)
@@ -441,7 +483,7 @@ class LocatePane(QDockWidget):
                         break
             return re.sub(r"\s+", " ", text_out).strip() or str(feature.id())
         try:
-            return self._query(layer, expr, label, limit)
+            return self._query(layer, expr, label, limit, extent)
         except Exception:  # noqa: BLE001 - a layer that can't run the filter
             return []
 
@@ -456,7 +498,10 @@ class LocatePane(QDockWidget):
                 continue
             if layer.providerType() in REMOTE_PROVIDERS:
                 continue   # slow over the network; pick the layer in Search in instead
-            results = self.find_in_layer(layer, text)
+            names = _display_fields(layer)
+            field = names[0] if len(names) == 1 else ""
+            results = self.find_in_layer(
+                layer, text, field, extent=self.canvas.extent())
             if results:
                 out.append((layer.name(), results))
         return out
@@ -541,6 +586,13 @@ class LocatePane(QDockWidget):
             self.canvas.zoomScale(1200)
         self.canvas.refresh()
         self.canvas.flashFeatureIds(layer, fids)
+        try:
+            self.iface.setActiveLayer(layer)
+        except Exception as err:  # noqa: BLE001 - a test double without it
+            QgsMessageLog.logMessage(
+                f"locate: could not make {layer.name()} active: {err!r}",
+                "Keystone", Qgis.MessageLevel.Info)
+        layer.selectByIds(list(fids))
 
     def clear_marker(self):
         if self.marker is not None and not sip.isdeleted(self.marker):
