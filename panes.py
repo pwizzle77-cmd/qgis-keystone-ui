@@ -3,7 +3,8 @@
 * Contents (Layers): search box, Pro icons on its toolbar,
 * Catalog (Browser): Project / Favorites / All tabs, permanent search box,
 * Geoprocessing (Processing toolbox): "Find tools", toolbox and tool icons,
-* Symbology (Layer Styling): its Pro title kept, Pro page and undo icons.
+* Symbology is the Keystone pane. Layer Styling keeps QGIS's own panel,
+  titled Layer Styling, with Pro page and undo icons.
 
 Dock positions come back with the saved window state; everything else is
 reverted through :class:`~.util.Changes`.
@@ -32,7 +33,8 @@ PANES = {
     "Layers": (tr("Contents"), LEFT, None),
     "Browser": (tr("Catalog"), RIGHT, None),
     "ProcessingToolbox": (tr("Geoprocessing"), RIGHT, "Browser"),
-    "LayerStyling": (tr("Symbology"), RIGHT, "Browser"),
+    "LayerStyling": (tr("Layer Styling"), RIGHT, "Browser"),
+    "WorkspaceSymbology": (tr("Symbology"), RIGHT, "Browser"),
     "WorkspaceAttributes": (tr("Attributes"), RIGHT, "Browser"),
     "WorkspaceCreateFeatures": (tr("Create Features"), RIGHT, "Browser"),
     "WorkspaceModifyFeatures": (tr("Modify Features"), RIGHT, "Browser"),

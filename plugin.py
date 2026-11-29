@@ -40,6 +40,7 @@ from .ribbon import build_ribbon
 from .palette import LightPalette
 from .stylesheet import StyleSheetBlock
 from .symbology import ProSymbology
+from .symbology_pane import symbology_pane
 from .util import Changes, tr
 
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -259,6 +260,7 @@ class KeystonePlugin:
                 (1, lambda: canvas_menu(self.iface, changes)),
                 (1, lambda: layout_ribbons(self.iface, changes)),
                 (1, lambda: arrange_panes(self.iface, changes, first)),
+                (1, lambda: symbology_pane(self.iface, changes)),
                 (1, lambda: frame_map(self.iface, changes)),
                 (3, lambda: ProSymbology(changes, self.iface.mapCanvas())),
                 (1, lambda: apply_esri_rubber_band(changes)),

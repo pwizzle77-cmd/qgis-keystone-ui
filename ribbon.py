@@ -195,7 +195,7 @@ RIBBON = [
             ("dock:Browser", "S", "catalog", tr("Catalog")),
             ("dock:ProcessingToolbox", "S", "geoprocessing",
              tr("Geoprocessing")),
-            ("dock:LayerStyling", "S", "symbology", tr("Symbology")),
+            ("fn:layer_symbology", "S", "symbology", tr("Symbology")),
             ("dock:LayerOrder", "S", "layer_order", tr("Layer Order")),
             ("dock:MessageLog", "S", "message_log", tr("Messages")),
             ("menu:mToolbarMenu", "S", "toolbars", tr("Toolbars")),
@@ -1122,6 +1122,14 @@ class Ribbon(QObject):
             plugin.set_theme("pro_dark" if on else "pro_light")
 
     def _show_symbology(self):
+        pane = self.win.findChild(QDockWidget, "WorkspaceSymbology")
+        if pane is not None:
+            layer = self.iface.activeLayer()
+            if hasattr(pane, "show_layer"):
+                pane.show_layer(layer)
+            pane.show()
+            pane.raise_()
+            return
         dock = self.win.findChild(QDockWidget, "LayerStyling")
         if dock:
             dock.show()

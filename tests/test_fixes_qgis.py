@@ -710,6 +710,19 @@ class KeystoneFixesTests(unittest.TestCase):
             popup.actions()[0].trigger()
             toggle_hit.assert_called_once()
 
+            layer.startEditing()
+            toggle.setCheckable(True)
+            toggle.setChecked(True)
+            stop_menu = QMenu()
+            hook.dress(stop_menu, SimpleNamespace(
+                mapPoint=lambda: QgsPointXY(1, 1)))
+            stop_item = next(
+                action for action in stop_menu.actions()
+                if action.text() == 'Stop Editing')
+            stop_item.trigger()
+            self.assertEqual(toggle_hit.call_count, 2)
+            layer.rollBack()
+
             point = self.layer('Points')
             self.iface.activeLayer.return_value = point
             point_menu = QMenu()
@@ -752,6 +765,91 @@ class KeystoneFixesTests(unittest.TestCase):
             reshape_hit.assert_called_once()
         finally:
             changes.undo()
+
+    def test_symbology_pane_classifies_without_replacing_other_renderers(self):
+        from qgis.core import (
+            QgsCategorizedSymbolRenderer, QgsGraduatedSymbolRenderer,
+            QgsRuleBasedRenderer, QgsFillSymbol,
+        )
+        from qgis.PyQt.QtGui import QColor
+        from qgis.gui import QgsSymbolSelectorDialog
+        from qgis.core import QgsStyle, QgsMarkerSymbol
+        from keystone_under_test import symbology_pane as pane_module
+
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=kind:string&field=n:integer',
+            'Lots', 'memory')
+        for index, kind in enumerate(('road', 'road', 'water')):
+            feature = QgsFeature(layer.fields())
+            feature['kind'] = kind
+            feature['n'] = index * 5
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(index, index)))
+            layer.dataProvider().addFeature(feature)
+        self.project.addMapLayer(layer)
+
+        symbol = QgsFillSymbol.createSimple({
+            'color': '0,255,0,255', 'outline_color': '0,0,255,255',
+            'outline_width': '0.4'})
+        edited = pane_module.recolor(
+            symbol, color=QColor('red'), outline=QColor('blue'), size=2)
+        self.assertEqual(edited.symbolLayerCount(), symbol.symbolLayerCount())
+        self.assertEqual(edited.color().name(), '#ff0000')
+        self.assertEqual(edited.symbolLayer(0).strokeColor().name(), '#0000ff')
+        self.assertAlmostEqual(edited.symbolLayer(0).strokeWidth(), 2)
+
+        marker = QgsMarkerSymbol.createSimple({
+            'name': 'circle', 'color': '0,0,0,255', 'size': '4',
+            'outline_color': '0,0,0,255', 'outline_width': '0.4'})
+        grown = pane_module.recolor(marker, size=9)
+        self.assertAlmostEqual(grown.symbolLayer(0).size(), 9)
+
+        rule = QgsRuleBasedRenderer(QgsRuleBasedRenderer.Rule(symbol.clone()))
+        layer.setRenderer(rule)
+        pane = pane_module.SymbologyPane(self.iface)
+        try:
+            pane.show_layer(layer)
+            self.assertIsInstance(layer.renderer(), QgsRuleBasedRenderer)
+            self.assertIn('does not edit', pane.note_page.text())
+
+            dialog = QgsSymbolSelectorDialog(
+                marker.clone(), QgsStyle.defaultStyle(), layer, self.win)
+            dialog.close()
+            dialog.deleteLater()
+
+            pane.primary.setCurrentIndex(pane.primary.findData('unique'))
+            renderer = layer.renderer()
+            self.assertIsInstance(renderer, QgsCategorizedSymbolRenderer)
+            labels = [category.label() for category in renderer.categories()]
+            self.assertIn('road', labels)
+            self.assertIn('water', labels)
+            self.assertNotIn('', labels)
+            colors = {category.symbol().color().name()
+                      for category in renderer.categories()}
+            self.assertGreater(len(colors), 1)
+            counts = [pane.table.item(row, 3).text()
+                      for row in range(pane.table.rowCount())]
+            self.assertIn('2', counts)
+            self.assertIn('1', counts)
+
+            pane.primary.setCurrentIndex(pane.primary.findData('graduated'))
+            renderer = layer.renderer()
+            self.assertIsInstance(renderer, QgsGraduatedSymbolRenderer)
+            self.assertGreaterEqual(len(renderer.ranges()), 2)
+            self.assertLessEqual(renderer.ranges()[0].lowerValue(), 0)
+            self.assertGreaterEqual(renderer.ranges()[-1].upperValue(), 10)
+
+            pane.primary.setCurrentIndex(pane.primary.findData('size'))
+            renderer = layer.renderer()
+            sizes = [class_range.symbol().size()
+                     for class_range in renderer.ranges()]
+            self.assertGreater(max(sizes), min(sizes))
+
+            pane._undo_once()
+            self.assertEqual(
+                pane_module.kind_of(layer.renderer()), 'graduated')
+        finally:
+            pane.stop()
+            pane.deleteLater()
 
 
 if __name__ == '__main__':

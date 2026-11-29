@@ -428,8 +428,12 @@ class CanvasMenu(QObject):
         if sip.isdeleted(layer):
             return
         self.iface.setActiveLayer(layer)
-        _trigger(_iface_action(
-            self.iface, "actionToggleEditing", "mActionToggleEditing"))
+        action = _iface_action(
+            self.iface, "actionToggleEditing", "mActionToggleEditing")
+        # The toolbar button stays checked for the whole edit session.
+        # _trigger leaves a checked tool alone, which would skip Stop Editing.
+        if action is not None and action.isEnabled():
+            action.trigger()
 
     def _select(self, layer, feature):
         if sip.isdeleted(layer):

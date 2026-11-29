@@ -30,6 +30,7 @@ If you come from ArcGIS Pro, it will feel familiar.
 - [Automatic tool placement](#automatic-tool-placement)
 - [Contextual layer tabs](#contextual-layer-tabs)
 - [Attributes pane](#attributes-pane)
+- [Symbology pane](#symbology-pane)
 - [Editing: Create and Modify Features](#editing-create-and-modify-features)
 - [Explore and Locate](#explore-and-locate)
 - [Attribute tables below the map](#attribute-tables-below-the-map)
@@ -168,6 +169,19 @@ As in Pro, selecting features opens an **Attributes** pane (tabbed with the Cata
 - If pending values fail a hard constraint or cannot be saved, the form stays open
   when you try to switch features. Correct them and Apply, or choose **Discard pending
   values** to reload from the layer. Previously applied layer edits are kept.
+
+## Symbology pane
+
+*Feature Layer › Appearance › Symbology*, *View › Windows › Symbology*, or right-click a
+layer and choose **Symbology**. The pane follows the active vector layer.
+
+- **Primary symbology** is Single Symbol, Unique Values, Graduated Colors, or Graduated
+  Symbols. The map updates as you change the field, color scheme, method, or class count.
+- Click a class swatch to set that class's color. Edit the label in the list. **Add all
+  values** lists the field. **Format symbol** opens the full QGIS symbol editor.
+- **More options** opens QGIS layer styling for rule-based symbols, rasters, and manual
+  class breaks. Opening this pane does not replace a symbology it does not edit.
+- Undo and Redo in the pane step through symbology changes.
 
 ## Editing: Create and Modify Features
 
@@ -322,6 +336,7 @@ Changed or added:
 | Selection / Labeling | Basic | Pro captions (Select By Attributes / Location, Switch), label Show/Hide, Rotate and Properties |
 | Share tab | Image, PDF, DXF, Layout | Adds Export Layout and Package Layers |
 | Attributes pane | — | Pro-style Attributes pane for the selection: feature list, vertical fields in the layer's form, multi-edit, Auto Apply |
+| Symbology pane | QGIS Layer Styling, retitled Symbology | Primary symbology, field, color scheme and class list in one pane. QGIS layer styling stays as Layer Styling, opened from More options |
 | Pane title bars | Qt / Windows title bars | Pro-style title bar on every pane (▾ menu, Float/Dock, Close); double-click docks a floating pane; Dock Left / Right / All Floating; panes float one at a time |
 | Edit sketch | QGIS default (thin red rubber band) | Esri-style green sketch line and fill, circle vertex markers (QGIS defaults only; restored when switched off) |
 | Rebuild | Switch off and on | **Plugins › Keystone › Rebuild Ribbon** picks up plugins enabled after start-up |
