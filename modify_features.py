@@ -206,8 +206,7 @@ class ModifyFeaturesPane(QDockWidget):
 
     def _describe(self, item, _previous=None):
         if item is not None and item.data(0, HELP_ROLE):
-            self.help.setText(f"<b>{item.text(0)}</b><br>"
-                              f"{item.data(0, HELP_ROLE)}")
+            self.help.setText(tr('<b>{0}</b><br>{1}').format(item.text(0), item.data(0, HELP_ROLE)))
 
     def _clicked(self, item, _column):
         source = item.data(0, ACTION_ROLE)
@@ -224,7 +223,7 @@ class ModifyFeaturesPane(QDockWidget):
         if action is None:
             return
         if not action.isEnabled():
-            self.help.setText(self.help.text() + "<br><i>" + tr(
+            self.help.setText(self.help.text() + tr("<br><i>") + tr(
                 "Not available now: select a layer in edit mode (and "
                 "features, for tools that need them).") + "</i>")
             return

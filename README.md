@@ -7,6 +7,9 @@ streets, parcels and coordinates, and installed plugin toolbars appear in **Add-
 Keystone is a standalone skin: it does not require or configure any parcel or addressing plugin.
 Switch it off and QGIS is exactly as it was.
 
+The interface follows the QGIS locale. English, Dutch, French, German, Italian, Japanese,
+Polish, European Portuguese, Simplified Chinese, Spanish, and Swedish are available.
+
 If you come from ArcGIS Pro, it will feel familiar.
 
 > **Keystone was called Workspace Ribbon** up to version 0.3.3. Remove `workspace_ribbon` in the

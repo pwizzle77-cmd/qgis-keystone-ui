@@ -41,6 +41,7 @@ from .palette import LightPalette
 from .stylesheet import StyleSheetBlock
 from .symbology import ProSymbology
 from .symbology_pane import symbology_pane
+from .i18n import remove_translator
 from .util import Changes, tr
 
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -148,6 +149,13 @@ class KeystonePlugin:
                 lambda: self.action.setChecked(True))
 
     def unload(self):
+        try:
+            self._unload_gui()
+        finally:
+            remove_translator(getattr(self, "_translator", None))
+            self._translator = None
+
+    def _unload_gui(self):
         # QGIS freezes the canvas before unloading plugins when it quits;
         # then the workspace is left recorded as on for the next start.
         try:

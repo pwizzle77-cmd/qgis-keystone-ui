@@ -512,7 +512,7 @@ class MapFooter(QWidget):
                                        self._map_crs())
         except Exception:
             self.iface.messageBar().pushWarning(
-                "Keystone", tr("Coordinates not recognized: {}").format(
+                tr("Keystone"), tr("Coordinates not recognized: {}").format(
                     self.coords.text()))
             return
         self.canvas.setCenter(point)

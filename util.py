@@ -3,17 +3,12 @@
 from pathlib import Path
 
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QCoreApplication
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QFrame, QToolButton
 
+from .i18n import tr
+
 ICON_DIR = Path(__file__).resolve().parent / "resources" / "icons" / "pro"
-
-
-def tr(text):
-    """Translate ``text`` (English) with the plugin's translator."""
-    return QCoreApplication.translate("ArcSkin", text)
-
 
 def pro_icon(name):
     """Return the bundled Pro-style icon ``name``."""

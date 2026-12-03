@@ -203,6 +203,6 @@ def apply_icon_theme(iface, changes):
         app.setProperty(NOTICE, True)
         if previous_setting != THEME:
             iface.messageBar().pushMessage(
-                "Keystone", tr("Layer icons in Contents and Catalog change "
+                tr("Keystone"), tr("Layer icons in Contents and Catalog change "
                               "after restarting QGIS."),
                 Qgis.MessageLevel.Info, 10)

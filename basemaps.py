@@ -116,7 +116,7 @@ def set_basemap(iface, name, uri, attribution):
         layer = QgsRasterLayer(uri, name, "wms")
     if layer is None or not layer.isValid():
         iface.messageBar().pushWarning(
-            "Keystone", tr("Basemap “{}” is unavailable.").format(name)
+            tr("Keystone"), tr("Basemap “{}” is unavailable.").format(name)
         )
         return
     layer.setCustomProperty(MARKER, True)
@@ -124,7 +124,7 @@ def set_basemap(iface, name, uri, attribution):
     metadata.setRights([attribution])
     layer.setMetadata(metadata)
     if project.addMapLayer(layer, False) is None:
-        iface.messageBar().pushWarning("Keystone", tr("Could not add basemap “{}”.").format(name))
+        iface.messageBar().pushWarning(tr("Keystone"), tr("Could not add basemap “{}”.").format(name))
         return
     root = project.layerTreeRoot()
     root.insertLayer(len(root.children()), layer)
