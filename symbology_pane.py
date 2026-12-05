@@ -19,7 +19,7 @@ from qgis.core import (
     QgsClassificationQuantile, QgsClassificationStandardDeviation,
     QgsFeatureRequest, QgsGraduatedSymbolRenderer, QgsMapLayer,
     QgsProject, QgsRendererCategory, QgsSingleSymbolRenderer, QgsStyle,
-    QgsSymbolLayerUtils, QgsVectorLayer,
+    QgsMessageLog, QgsSymbolLayerUtils, QgsVectorLayer,
 )
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QSize, Qt, QTimer
@@ -582,8 +582,10 @@ class SymbologyPane(QDockWidget):
     def open_on(self, layer):
         try:
             self.iface.setActiveLayer(layer)
-        except Exception:  # noqa: BLE001 — a test double may not have it
-            pass
+        except Exception as err:  # noqa: BLE001 — a test double may not have it
+            QgsMessageLog.logMessage(
+                f"symbology could not activate the layer: {err!r}",
+                "Keystone", Qgis.MessageLevel.Info)
         self.show_layer(layer)
         self.show()
         self.raise_()
@@ -1100,8 +1102,10 @@ class SymbologyPane(QDockWidget):
         if layer is not None:
             try:
                 self.iface.setActiveLayer(layer)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as err:  # noqa: BLE001
+                QgsMessageLog.logMessage(
+                    f"symbology could not activate the layer: {err!r}",
+                    "Keystone", Qgis.MessageLevel.Info)
         window = self.iface.mainWindow()
         dock = window.findChild(QDockWidget, "LayerStyling") if window is not None else None
         if dock is not None:

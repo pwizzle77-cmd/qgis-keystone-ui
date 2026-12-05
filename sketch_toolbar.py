@@ -247,8 +247,10 @@ class SketchToolbar(QFrame):
                 origin = QgsCoordinateTransform(
                     layer.crs(), self.canvas.mapSettings().destinationCrs(),
                     QgsProject.instance()).transform(origin)
-            except Exception:  # noqa: BLE001 - an odd CRS
-                pass
+            except Exception as err:  # noqa: BLE001 - an odd CRS
+                QgsMessageLog.logMessage(
+                    f"sketch length kept the layer CRS: {err!r}",
+                    "Keystone", Qgis.MessageLevel.Info)
         measure = QgsDistanceArea()
         measure.setSourceCrs(self.canvas.mapSettings().destinationCrs(),
                              QgsProject.instance().transformContext())
