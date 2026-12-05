@@ -47,6 +47,7 @@ from . import coords
 from .util import pro_icon, tr
 
 OBJECT_NAME = "WorkspaceLocate"
+RECENT_KEY = "keystone/locate_recent"
 MAX_RESULTS = 25
 RESULT_ROLE = Qt.ItemDataRole.UserRole
 WGS84 = QgsCoordinateReferenceSystem("EPSG:4326")
@@ -225,6 +226,15 @@ class LocatePane(QDockWidget):
         self.web.clicked.connect(self.search_web)
         self.web.hide()
         box.addWidget(self.web)
+        self.whole = QPushButton(tr("Search the whole map"))
+        self.whole.setToolTip(tr(
+            "Look again in every layer, not only features inside the current view."))
+        self.whole.clicked.connect(lambda: self.run(whole=True))
+        self.whole.hide()
+        box.addWidget(self.whole)
+        self.recent = QPushButton(tr("Recent"))
+        self.recent.clicked.connect(self._show_recent)
+        row.addWidget(self.recent)
         self.setWidget(body)
         self._layer_picked(None)
 
@@ -262,17 +272,20 @@ class LocatePane(QDockWidget):
             self.search.setPlaceholderText(tr("Search all fields of {}").format(layer.name()))
 
     # ------------------------------------------------------------ searching
-    def run(self):
+    def run(self, whole=False):
         text = self.search.text().strip()
         self.tree.clear()
         self.clear_marker()
         self.web.hide()
+        self.whole.hide()
         if not text:
             return
+        self._remember(text)
+        layer, field = self._scope()
+        map_only = layer is None and not whole
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             total = 0
-            layer, field = self._scope()
             if layer is not None:
                 groups = [(layer.name(), self.find_in_layer(layer, text, field, MAX_RESULTS))]
             else:
@@ -280,25 +293,68 @@ class LocatePane(QDockWidget):
                           (tr("Addresses"), self.find_addresses(text)),
                           (tr("Streets"), self.find_streets(text)),
                           (tr("Parcels"), self.find_parcels(text))]
-                groups += self.find_in_other_layers(text)
+                extent = None if whole else self.canvas.extent()
+                groups += self.find_in_other_layers(text, extent)
             for title, results in groups:
                 if results:
                     total += len(results)
                     self._add_group(title, results)
         finally:
             QApplication.restoreOverrideCursor()
+        if map_only:
+            self.whole.show()
         if total:
-            self.status.setText(tr("{} found. Click one to go there.")
-                                .format(total))
+            message = tr("{} found. Click one to go there.").format(total)
+            if map_only:
+                message = tr("{} found in the current map. "
+                             "Search the whole map for the rest.").format(total)
+            self.status.setText(message)
             first = self.tree.topLevelItem(0).child(0)
             if total == 1 and first is not None:
                 self.tree.setCurrentItem(first)
                 self.go_to(first)
         elif self._scope()[0] is not None:
             self.status.setText(tr("Nothing found in {}.").format(self._scope()[0].name()))
+        elif map_only:
+            self.status.setText(tr(
+                "Nothing found in the current map. Search the whole map, "
+                "or try OpenStreetMap."))
+            self.web.show()
         else:
             self.status.setText(tr("Nothing found in the map's layers."))
             self.web.show()
+
+    def _remember(self, text):
+        from qgis.core import QgsSettings
+        import json
+        raw = QgsSettings().value(RECENT_KEY, "[]")
+        try:
+            items = json.loads(raw) if isinstance(raw, str) else list(raw)
+        except (TypeError, ValueError):
+            items = []
+        items = [text] + [item for item in items if item != text]
+        QgsSettings().setValue(RECENT_KEY, json.dumps(items[:8]))
+
+    def _show_recent(self):
+        from qgis.core import QgsSettings
+        from qgis.PyQt.QtWidgets import QMenu
+        import json
+        raw = QgsSettings().value(RECENT_KEY, "[]")
+        try:
+            items = json.loads(raw) if isinstance(raw, str) else list(raw)
+        except (TypeError, ValueError):
+            items = []
+        menu = QMenu(self)
+        if not items:
+            empty = menu.addAction(tr("No recent searches"))
+            empty.setEnabled(False)
+        for text in items:
+            menu.addAction(text, lambda _on=False, value=text: self._rerun(value))
+        menu.exec(self.recent.mapToGlobal(self.recent.rect().bottomLeft()))
+
+    def _rerun(self, text):
+        self.search.setText(text)
+        self.run()
 
     def _add_group(self, title, results):
         node = QTreeWidgetItem([f"{title} ({len(results)})"])
@@ -487,9 +543,10 @@ class LocatePane(QDockWidget):
         except Exception:  # noqa: BLE001 - a layer that can't run the filter
             return []
 
-    def find_in_other_layers(self, text):
+    def find_in_other_layers(self, text, extent=None):
         """[(layer name, results)] for the layers the address, street and
-        parcel searches don't already cover."""
+        parcel searches don't already cover. ``extent`` limits the search
+        to the current map; None searches each whole layer."""
         covered = {lyr.id() for lyr, _m in _address_layers()}
         covered |= {lyr.id() for lyr in _street_layers()}
         out = []
@@ -500,8 +557,7 @@ class LocatePane(QDockWidget):
                 continue   # slow over the network; pick the layer in Search in instead
             names = _display_fields(layer)
             field = names[0] if len(names) == 1 else ""
-            results = self.find_in_layer(
-                layer, text, field, extent=self.canvas.extent())
+            results = self.find_in_layer(layer, text, field, extent=extent)
             if results:
                 out.append((layer.name(), results))
         return out

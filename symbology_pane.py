@@ -34,8 +34,8 @@ from .symbology import pro_symbol
 from .util import pro_icon, tr
 
 OBJECT_NAME = "WorkspaceSymbology"
-# shortcut: unique values stop at 256, upgrade if a field with more classes should still classify
-MAX_VALUES = 256
+# shortcut: unique values stop at 1024, upgrade if a field with more classes should still classify
+MAX_VALUES = 1024
 # shortcut: counts read every feature, skipped above 50,000, upgrade if those layers need counts
 COUNT_LIMIT = 50000
 ROLE = Qt.ItemDataRole.UserRole
@@ -168,6 +168,8 @@ def ramp_icon(name, ramp):
 
 def symbol_icon(symbol):
     """A small swatch. QGIS's own preview crashes on graduated symbols."""
+    if symbol is None:
+        return QIcon()
     pixmap = QPixmap(36, 22)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -234,7 +236,7 @@ def value_counts(layer, field):
 
 def count_text(counts, value):
     if counts is None:
-        return ""
+        return "—"
     if value in counts:
         return str(counts[value])
     if _is_null(value):
@@ -825,6 +827,9 @@ class SymbologyPane(QDockWidget):
             self.table.setItem(row, 2, label_item)
             count_item = QTableWidgetItem(count)
             count_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            if count == "—":
+                count_item.setToolTip(tr(
+                    "This layer has too many features to count each class."))
             self.table.setItem(row, 3, count_item)
         else:
             label_item = QTableWidgetItem(label)

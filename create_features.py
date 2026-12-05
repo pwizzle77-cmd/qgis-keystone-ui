@@ -1,37 +1,37 @@
 """Create Features pane, like ArcGIS Pro's.
 
-Every editable layer of the map is listed as a feature template, with its
-symbol. A layer drawn by categories (unique values) gets one template per
-category, which presets the category field, as Pro does. Clicking a
-template:
+Every editable layer is listed. Choosing a layer shows its symbol classes
+when the symbology is unique values, a simple rule per value, or graduated
+ranges. Choosing a class presets that value (a range is not written,
+because it is not one value). Clicking a class or a layer with no classes:
 
 * makes the layer active and starts editing on it if needed,
-* shows the construction tools for the layer's geometry (point; line, arc,
-  Bézier, freehand, trace; polygon, rectangle, circle, ellipse, regular
-  polygon), and starts the first one,
-* applies the template's attribute presets to each new feature (only to
-  fields left empty, so the attribute form still wins).
+* shows the construction tools for the layer's geometry and starts the
+  first one,
+* applies the class value, saved project presets, and "Same as last" to
+  each new feature (only to fields left empty).
 
-Presets are kept in the project, per template, and edited in the pane's
-Attributes table.
+The pane does not list every field.
 """
 
 import json
 
 from qgis.core import (
-    Qgis, QgsCategorizedSymbolRenderer, QgsMessageLog, QgsProject,
-    QgsSymbolLayerUtils, QgsVectorLayer, QgsWkbTypes,
+    NULL, Qgis, QgsCategorizedSymbolRenderer, QgsExpression,
+    QgsExpressionNode, QgsGraduatedSymbolRenderer, QgsMessageLog,
+    QgsProject, QgsRuleBasedRenderer, QgsVectorLayer, QgsWkbTypes,
 )
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QSize, Qt, QTimer
-from qgis.PyQt.QtGui import QAction, QIcon
+from qgis.PyQt.QtGui import QAction
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView, QDockWidget, QFrame, QGridLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QSplitter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+    QSplitter, QToolButton, QVBoxLayout,
     QWidget,
 )
 
+from .symbology_pane import symbol_icon
 from .util import pro_icon, tr
 
 OBJECT_NAME = "WorkspaceCreateFeatures"
@@ -41,6 +41,8 @@ OLD_SCOPE = "workspace_ribbon"  # projects saved before the rename
 LAYER_ROLE = Qt.ItemDataRole.UserRole
 KEY_ROLE = Qt.ItemDataRole.UserRole + 1
 PRESET_ROLE = Qt.ItemDataRole.UserRole + 2
+CLASS_ROLE = Qt.ItemDataRole.UserRole + 3
+NOTE_ROLE = Qt.ItemDataRole.UserRole + 4
 
 # Construction tools: (label, icon, how). ``how`` is a list of QGIS action
 # names triggered in order, or "shape:<kind>" for a shape digitizing tool.
@@ -87,39 +89,98 @@ def _geometry(layer):
     return {point: "point", line: "line", poly: "polygon"}.get(kind)
 
 
-def _symbol_icon(symbol):
-    if symbol is None:
-        return QIcon()
-    try:
-        return QgsSymbolLayerUtils.symbolPreviewIcon(symbol, QSize(24, 24))
-    except Exception:  # noqa: BLE001 - an odd symbol type
-        return QIcon()
+def _field_name(layer, raw):
+    """The real field name for a class attribute, which may be quoted."""
+    if not raw:
+        return None
+    text = str(raw).strip()
+    for candidate in (text, text.strip('"')):
+        index = layer.fields().lookupField(candidate)
+        if index >= 0:
+            return layer.fields().field(index).name()
+    return None
 
 
-def _templates(layer):
-    """(name, icon, presets) for a layer: one per category of a unique-value
-    renderer, otherwise one for the layer."""
+def _blank_value(value):
+    return value in (None, NULL, "")
+
+
+def _node_is(node, name):
+    kind = node.nodeType()
+    modern = getattr(getattr(QgsExpressionNode, "NodeType", None), name, None)
+    if modern is not None and kind == modern:
+        return True
+    return kind == getattr(QgsExpressionNode, name, None)
+
+
+def _equal_clause(expression):
+    """``(field, value)`` when ``expression`` is one field equal to a literal."""
+    expr = QgsExpression(expression or "")
+    root = expr.rootNode() if expr.isValid() else None
+    if root is None or not _node_is(root, "ntBinaryOperator"):
+        return None
+    op = root.op()
+    operators = getattr(root, "BinaryOperator", None)
+    equal = getattr(operators, "boEQ", None)
+    if equal is None or op != equal:
+        return None
+    left, right = root.opLeft(), root.opRight()
+    if not _node_is(left, "ntColumnRef") or not _node_is(right, "ntLiteral"):
+        return None
+    return left.name(), right.value()
+
+
+def _layer_symbol(layer):
     renderer = layer.renderer()
-    if isinstance(renderer, QgsCategorizedSymbolRenderer):
-        field = renderer.classAttribute()
-        if layer.fields().lookupField(field) >= 0:
-            out = []
-            for cat in renderer.categories():
-                if cat.value() in (None, "") or not cat.renderState():
-                    continue
-                label = cat.label() or str(cat.value())
-                out.append((label, _symbol_icon(cat.symbol()),
-                            {field: str(cat.value())}))
-            if out:
-                return out
-    symbol = None
+    if renderer is None:
+        return None
     try:
         symbols = renderer.symbols(layer.createExpressionContext()) \
             if hasattr(renderer, "symbols") else []
-        symbol = symbols[0] if symbols else None
+        return symbols[0] if symbols else None
     except Exception:  # noqa: BLE001
-        symbol = None
-    return [(layer.name(), _symbol_icon(symbol), {})]
+        return None
+
+
+def symbol_classes(layer):
+    """``[(label, icon, presets, note)]`` from the layer's symbology.
+
+    A unique value or a rule that is one field equal to one value presets
+    that field. A graduated range is listed and does not preset a value.
+    """
+    renderer = layer.renderer()
+    out = []
+    if isinstance(renderer, QgsCategorizedSymbolRenderer):
+        field = _field_name(layer, renderer.classAttribute())
+        if field:
+            for cat in renderer.categories():
+                if _blank_value(cat.value()) or not cat.renderState():
+                    continue
+                label = cat.label() or str(cat.value())
+                out.append((label, symbol_icon(cat.symbol()),
+                            {field: cat.value()}, ""))
+    elif isinstance(renderer, QgsRuleBasedRenderer):
+        for rule in renderer.rootRule().children():
+            if not rule.active():
+                continue
+            parsed = _equal_clause(rule.filterExpression())
+            if parsed is None:
+                continue
+            raw, value = parsed
+            field = _field_name(layer, raw)
+            if field is None or _blank_value(value):
+                continue
+            label = rule.label() or str(value)
+            out.append((label, symbol_icon(rule.symbol()),
+                        {field: value}, ""))
+    elif isinstance(renderer, QgsGraduatedSymbolRenderer):
+        field = _field_name(layer, renderer.classAttribute())
+        for band in renderer.ranges():
+            label = band.label() or f"{band.lowerValue()} – {band.upperValue()}"
+            note = tr("This class is a range, so {} is left empty.").format(
+                field or tr("the field"))
+            out.append((label, symbol_icon(band.symbol()), {}, note))
+    return out
 
 
 def load_presets():
@@ -131,10 +192,6 @@ def load_presets():
     except (TypeError, ValueError):
         data = {}
     return data if isinstance(data, dict) else {}
-
-
-def save_presets(data):
-    QgsProject.instance().writeEntry(SCOPE, PRESET_KEY, json.dumps(data))
 
 
 class CreateFeaturesPane(QDockWidget):
@@ -149,6 +206,8 @@ class CreateFeaturesPane(QDockWidget):
         self._slots = {}           # layer id -> feature-added slot
         self.active = None         # (layer, key) of the chosen template
         self.tool_buttons = []
+        self._session = {}         # template key -> extra presets for this session
+        self._last = {}            # last created feature's attributes
 
         body = QWidget()
         box = QVBoxLayout(body)
@@ -166,12 +225,18 @@ class CreateFeaturesPane(QDockWidget):
         self.list.setIconSize(QSize(24, 24))
         self.list.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection)
-        self.list.itemClicked.connect(self._template_clicked)
+        self.list.itemClicked.connect(self._layer_clicked)
         split.addWidget(self.list)
 
         lower = QWidget()
         low = QVBoxLayout(lower)
         low.setContentsMargins(0, 0, 0, 0)
+        self.types = QListWidget()
+        self.types.setIconSize(QSize(24, 24))
+        self.types.setMaximumHeight(160)
+        self.types.itemClicked.connect(self._type_clicked)
+        self.types.hide()
+        low.addWidget(self.types)
         self.heading = QLabel(objectName="WorkspacePaneHeading")
         self.heading.setWordWrap(True)
         low.addWidget(self.heading)
@@ -180,23 +245,18 @@ class CreateFeaturesPane(QDockWidget):
         self.tools_grid.setContentsMargins(0, 0, 0, 0)
         self.tools_grid.setSpacing(2)
         low.addWidget(self.tools)
-        low.addWidget(QLabel(tr("Attributes for new features")))
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels([tr("Field"), tr("Value")])
-        self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.itemChanged.connect(self._preset_edited)
-        low.addWidget(self.table, 1)
-        self.hint = QLabel(tr("Pick a template, then draw on the map. "
-                              "Values entered here go into empty fields of "
-                              "each new feature."))
+        self.hint = QLabel(tr("Pick a layer, then a symbol class, then draw."))
         self.hint.setWordWrap(True)
         low.addWidget(self.hint)
+        self.same = QPushButton(tr("Same as last"))
+        self.same.setToolTip(tr(
+            "Fill the next feature with the attributes of the last one you created."))
+        self.same.clicked.connect(self._same_as_last)
+        self.same.setEnabled(False)
+        low.addWidget(self.same)
         split.addWidget(lower)
-        split.setStretchFactor(0, 2)
-        split.setStretchFactor(1, 3)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 0)
         box.addWidget(split, 1)
         self.setWidget(body)
 
@@ -262,6 +322,11 @@ class CreateFeaturesPane(QDockWidget):
                     QgsMessageLog.logMessage(
                         f"create_features.stop: a layer signal was already disconnected: {err!r}",
                         "Keystone", Qgis.MessageLevel.Info)
+        try:
+            self.visibilityChanged.disconnect()
+        except (TypeError, RuntimeError):
+            pass
+        self.refresh_timer.stop()
         self.layers = []
         self._slots = {}
 
@@ -279,50 +344,136 @@ class CreateFeaturesPane(QDockWidget):
     def refresh(self):
         if sip.isdeleted(self) or not self.isVisible():
             return
-        keep = self.active[1] if self.active else None
+        keep = self.active[0].id() if self.active else None
         self.list.clear()
-        presets = load_presets()
         target = None
         for layer in self._ordered_layers():
-            for name, icon, base in _templates(layer):
-                key = f"{layer.id()}|{name}"
-                item = QListWidgetItem(icon, name)
-                item.setToolTip(tr("{} ({})").format(name, layer.name()))
-                item.setData(LAYER_ROLE, layer.id())
-                item.setData(KEY_ROLE, key)
-                merged = dict(base)
-                merged.update(presets.get(key, {}))
-                item.setData(PRESET_ROLE, merged)
-                if name != layer.name():
-                    item.setText(f"{name}  —  {layer.name()}")
-                self.list.addItem(item)
-                if key == keep:
-                    target = item
+            item = QListWidgetItem(symbol_icon(_layer_symbol(layer)), layer.name())
+            item.setData(LAYER_ROLE, layer.id())
+            labels = " ".join(label for label, *_rest in symbol_classes(layer))
+            item.setData(CLASS_ROLE, labels)
+            self.list.addItem(item)
+            if layer.id() == keep:
+                target = item
         if target is not None:
             self.list.setCurrentItem(target)
+            self._show_types(target, start=False)
         self._filter(self.search.text())
         if not self.list.count():
+            self.types.hide()
             self.heading.setText(tr("No editable layers in the map."))
 
     def _filter(self, text):
         text = (text or "").lower()
         for i in range(self.list.count()):
             item = self.list.item(i)
-            item.setHidden(bool(text) and text not in item.text().lower())
+            blob = f"{item.text()} {item.data(CLASS_ROLE) or ''}".lower()
+            item.setHidden(bool(text) and text not in blob)
 
-    def _template_clicked(self, item):
+    def _presets_for(self, key, base):
+        merged = dict(base)
+        merged.update(load_presets().get(key, {}))
+        merged.update(self._session.get(key, {}))
+        return merged
+
+    def _layer_clicked(self, item):
+        self._show_types(item, start=True)
+
+    def _show_types(self, item, start):
         layer = QgsProject.instance().mapLayer(item.data(LAYER_ROLE))
         if layer is None:
             return
-        self.active = (layer, item.data(KEY_ROLE))
+        classes = symbol_classes(layer)
+        self.types.clear()
+        if not classes:
+            self.types.hide()
+            self._choose(layer, layer.name(), f"{layer.id()}|", {}, "", start)
+            return
+        self.types.show()
+        any_item = QListWidgetItem(tr("Any"))
+        any_item.setData(KEY_ROLE, f"{layer.id()}|")
+        any_item.setData(PRESET_ROLE, self._presets_for(f"{layer.id()}|", {}))
+        any_item.setData(NOTE_ROLE, "")
+        self.types.addItem(any_item)
+        for label, icon, presets, note in classes:
+            key = f"{layer.id()}|{label}"
+            row = QListWidgetItem(icon, label)
+            row.setData(KEY_ROLE, key)
+            row.setData(PRESET_ROLE, self._presets_for(key, presets))
+            row.setData(NOTE_ROLE, note)
+            self.types.addItem(row)
+        self.heading.setText(tr("<b>{}</b> — choose a type").format(layer.name()))
+        if not start:
+            key = (self.active[1] if self.active and not sip.isdeleted(self.active[0])
+                   and self.active[0].id() == layer.id() else None)
+            for i in range(self.types.count()):
+                row = self.types.item(i)
+                if row.data(KEY_ROLE) == key:
+                    self.types.setCurrentItem(row)
+                    self._choose(layer, row.text(), key, row.data(PRESET_ROLE) or {},
+                                 row.data(NOTE_ROLE) or "", False)
+                    return
+            self.hint.setText(tr(
+                "Choose a symbol class. Any leaves the class field empty."))
+            return
+        self.hint.setText(tr("Choose a symbol class. Any leaves the class field empty."))
+
+    def _type_clicked(self, item):
+        layer_item = self.list.currentItem()
+        if layer_item is None:
+            return
+        layer = QgsProject.instance().mapLayer(layer_item.data(LAYER_ROLE))
+        if layer is None:
+            return
+        self._choose(layer, item.text(), item.data(KEY_ROLE),
+                     item.data(PRESET_ROLE) or {}, item.data(NOTE_ROLE) or "", True)
+
+    def _choose(self, layer, label, key, presets, note, start):
+        self.active = (layer, key)
+        self._active_presets = dict(presets)
         self.iface.setActiveLayer(layer)
         if not layer.isEditable() and layer.supportsEditing():
             layer.startEditing()
-        self.heading.setText(f"<b>{item.text()}</b>")
+        self.heading.setText(f"<b>{layer.name()}</b> — {label}" if label != layer.name()
+                             else f"<b>{layer.name()}</b>")
+        if note:
+            self.hint.setText(note)
+        elif presets:
+            parts = []
+            for name, value in presets.items():
+                index = layer.fields().lookupField(name)
+                alias = layer.attributeDisplayName(index) if index >= 0 else name
+                parts.append(f"{alias} = {value}")
+            self.hint.setText(tr("New features get {}.").format(", ".join(parts)))
+        else:
+            self.hint.setText(tr("Draw on the map. No fields are filled in."))
         self._show_tools(layer)
-        self._show_presets(layer, item.data(PRESET_ROLE) or {})
-        if self.tool_buttons:
+        if start and self.tool_buttons:
             self.tool_buttons[0].click()
+
+    def _same_as_last(self):
+        if self.active is None or not self._last:
+            return
+        key = self.active[1]
+        extra = dict(self._session.get(key, {}))
+        extra.update(self._last)
+        self._session[key] = extra
+        stored = dict(self._active_presets)
+        stored.update(self._last)
+        self._active_presets = stored
+        current = self.types.currentItem()
+        if current is not None and current.data(KEY_ROLE) == key:
+            current.setData(PRESET_ROLE, stored)
+        self.hint.setText(self._preset_sentence(self.active[0], stored))
+
+    def _preset_sentence(self, layer, presets):
+        parts = []
+        for name, value in presets.items():
+            index = layer.fields().lookupField(name)
+            alias = layer.attributeDisplayName(index) if index >= 0 else name
+            parts.append(f"{alias} = {value}")
+        return tr("New features get {}.").format(", ".join(parts)) if parts else \
+            tr("Draw on the map. No fields are filled in.")
 
     # --------------------------------------------------------------- tools
     def _show_tools(self, layer):
@@ -385,51 +536,8 @@ class CreateFeaturesPane(QDockWidget):
         if "trace" not in how and tracing is not None and tracing.isChecked():
             tracing.trigger()   # a plain line tool does not trace
 
-    # ------------------------------------------------------------- presets
-    def _show_presets(self, layer, presets):
-        self.table.blockSignals(True)
-        self.table.setRowCount(0)
-        for field in layer.fields():
-            if field.name().lower() in ("fid", "ogc_fid", "objectid"):
-                continue
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            name = QTableWidgetItem(field.displayName())
-            name.setData(Qt.ItemDataRole.UserRole, field.name())
-            name.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            self.table.setItem(row, 0, name)
-            self.table.setItem(row, 1, QTableWidgetItem(
-                str(presets.get(field.name(), ""))))
-        self.table.blockSignals(False)
-
-    def _preset_edited(self, item):
-        if self.active is None or item.column() != 1:
-            return
-        field = self.table.item(item.row(), 0).data(Qt.ItemDataRole.UserRole)
-        data = load_presets()
-        key = self.active[1]
-        entry = data.setdefault(key, {})
-        value = item.text().strip()
-        if value:
-            entry[field] = value
-        else:
-            entry.pop(field, None)
-        save_presets(data)
-        current = self.list.currentItem()
-        if current is not None and current.data(KEY_ROLE) == key:
-            merged = dict(current.data(PRESET_ROLE) or {})
-            if value:
-                merged[field] = value
-            else:
-                merged.pop(field, None)
-            current.setData(PRESET_ROLE, merged)
-
     def _current_presets(self):
-        current = self.list.currentItem()
-        if current is None or self.active is None \
-                or current.data(KEY_ROLE) != self.active[1]:
-            return {}
-        return current.data(PRESET_ROLE) or {}
+        return dict(getattr(self, "_active_presets", {}) or {})
 
     def _feature_added(self, layer, fid):
         if self.active is None or self.active[0] is not layer:
@@ -439,7 +547,7 @@ class CreateFeaturesPane(QDockWidget):
             QTimer.singleShot(0, lambda: self._apply(layer, fid, presets))
 
     def _apply(self, layer, fid, presets):
-        if sip.isdeleted(layer) or not layer.isEditable():
+        if sip.isdeleted(self) or sip.isdeleted(layer) or not layer.isEditable():
             return
         feature = layer.getFeature(fid)
         if not feature.isValid():
@@ -453,6 +561,19 @@ class CreateFeaturesPane(QDockWidget):
             if old is None or str(old) in ("", "NULL"):
                 layer.changeAttributeValue(fid, idx, value)
         layer.endEditCommand()
+        fresh = layer.getFeature(fid)
+        remembered = {}
+        for field in layer.fields():
+            name = field.name()
+            if name.lower() in ("fid", "ogc_fid", "objectid"):
+                continue
+            value = fresh.attribute(name)
+            if value is None or str(value) in ("", "NULL"):
+                continue
+            remembered[name] = value
+        if remembered:
+            self._last = remembered
+            self.same.setEnabled(True)
 
 
 def create_features_pane(iface, changes):

@@ -1,9 +1,10 @@
 """Right-click menu on the map canvas.
 
-QGIS already shows that menu for pan, zoom and select, and emits
-``contextMenuAboutToShow`` before it opens. Digitizing tools that use the
-right-click themselves never emit it, so this does not replace the map tool
-or filter canvas events.
+QGIS shows that menu for pan, zoom and select, and emits
+``contextMenuAboutToShow`` before it opens. A digitizing tool eats the
+right-click and never emits it. While that tool's sketch has no vertices,
+a right-click opens this menu. A right-click with vertices drawn still
+finishes the sketch.
 
 Feature actions are only added for the active vector layer when it has a
 geometry (no-geometry tables are left out). The feature under the cursor is
@@ -20,9 +21,9 @@ from qgis.core import (
 )
 from qgis.gui import QgsMapTool
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QObject
+from qgis.PyQt.QtCore import QEvent, QObject, Qt
 from qgis.PyQt.QtGui import QAction
-from qgis.PyQt.QtWidgets import QApplication, QInputDialog
+from qgis.PyQt.QtWidgets import QApplication, QInputDialog, QMenu
 
 from .explore import _label, hit_request
 from .util import pro_icon, tr
@@ -31,6 +32,23 @@ SCRATCH_NAME = "Scratch"
 OTHER_LIMIT = 8
 _HEX = re.compile(r"^(?:0x|\\x)?([0-9A-Fa-f]+)$")
 _SRID = re.compile(r"^SRID\s*=\s*(\d+)\s*;(.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def _sketch_points(tool):
+    """How many vertices the capture tool has, or None when it is not one."""
+    getter = getattr(tool, "captureCurve", None)
+    if not callable(getter):
+        return None
+    try:
+        curve = getter()
+    except Exception:  # noqa: BLE001
+        return None
+    if curve is None:
+        return 0
+    try:
+        return int(curve.numPoints())
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def has_geometry(layer):
@@ -324,6 +342,7 @@ class CanvasMenu(QObject):
         self.iface = iface
         self.canvas = canvas
         canvas.contextMenuAboutToShow.connect(self.dress)
+        canvas.viewport().installEventFilter(self)
 
     def stop(self):
         try:
@@ -332,7 +351,33 @@ class CanvasMenu(QObject):
             QgsMessageLog.logMessage(
                 f"canvas_menu.stop: {err!r}",
                 "Keystone", Qgis.MessageLevel.Info)
+        if not sip.isdeleted(self.canvas):
+            self.canvas.viewport().removeEventFilter(self)
         self.deleteLater()
+
+    def eventFilter(self, watched, event):  # noqa: N802 (Qt API name)
+        """Right-click while a sketch has no vertices opens this menu.
+
+        A right-click with vertices already drawn still finishes the sketch.
+        """
+        if watched is not self.canvas.viewport():
+            return False
+        if event.type() != QEvent.Type.MouseButtonPress \
+                or event.button() != Qt.MouseButton.RightButton:
+            return False
+        if _sketch_points(self.canvas.mapTool()) not in (0,):
+            return False
+        menu = QMenu(self.canvas)
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        map_point = self.canvas.getCoordinateTransform().toMapCoordinates(pos)
+
+        class _At:
+            def mapPoint(self):
+                return map_point
+
+        self.dress(menu, _At())
+        menu.exec(self.canvas.viewport().mapToGlobal(pos))
+        return True
 
     def dress(self, menu, event):
         layer = self.iface.activeLayer()

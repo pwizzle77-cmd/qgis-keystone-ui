@@ -23,15 +23,20 @@ the right-click that ends a sketch; F2 does the same while the map has the
 keyboard focus, as in Pro.
 """
 
-from qgis.core import Qgis, QgsMessageLog
+from qgis.core import (
+    Qgis, QgsCoordinateTransform, QgsDistanceArea, QgsMessageLog,
+    QgsPointXY, QgsProject, QgsVectorLayer,
+)
 from qgis.gui import QgsMapToolCapture
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QEvent, QPointF, Qt, QTimer
 from qgis.PyQt.QtGui import QAction, QCursor, QKeyEvent, QKeySequence, QMouseEvent
 from qgis.PyQt.QtWidgets import (
-    QApplication, QDockWidget, QFrame, QHBoxLayout, QToolButton,
+    QApplication, QCheckBox, QComboBox, QDockWidget, QDoubleSpinBox,
+    QFormLayout, QFrame, QHBoxLayout, QLabel, QToolButton,
 )
 
+from .snapping import apply_snap, read_snap
 from .util import pro_icon, tr
 
 CAPTURE, VERTEX = "capture", "vertex"
@@ -46,6 +51,7 @@ BUTTONS = [
     ("|", None, None, C),
     ("EnableTracingAction", "tracing", tr("Trace"), C),
     ("EnableSnappingAction", "snapping", tr("Snapping"), CV),
+    ("cmd:snap_options", "snapping", tr("Snapping options"), CV),
     ("dock:AdvancedDigitizingTools", "advanced_digitizing",
      tr("Advanced Digitizing"), CV),
     ("dock:VertexEditor", "vertex_tool", tr("Vertex Editor"), V),
@@ -135,6 +141,11 @@ class SketchToolbar(QFrame):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
             row.addWidget(button)
             self.parts.append((button, modes))
+        self.length = QLabel("")
+        self.length.setToolTip(tr("Length of the segment you are drawing"))
+        row.addWidget(self.length)
+        self.parts.append((self.length, C))
+        self._chip = SnapChip(self)
         self.hide()
 
         # F2 finishes the sketch while the map has the focus (not app-wide:
@@ -147,6 +158,7 @@ class SketchToolbar(QFrame):
         canvas.addAction(self.finish_action)
 
         canvas.mapToolSet.connect(self._tool_set)
+        canvas.xyCoordinates.connect(self._on_xy)
         canvas.installEventFilter(self)
         self._tool_set(canvas.mapTool(), None)
 
@@ -214,6 +226,40 @@ class SketchToolbar(QFrame):
         if self._mode() is not None:
             self._key(Qt.Key.Key_Escape)
 
+    def snap_options(self):
+        """Open the vertex / edge / tolerance chip under the toolbar."""
+        self._chip.show_for(self)
+
+    def _on_xy(self, point):
+        tool = self._capturing_tool()
+        if tool is None:
+            return
+        getter = getattr(tool, "captureCurve", None)
+        curve = getter() if callable(getter) else None
+        if curve is None or curve.numPoints() < 1:
+            self.length.setText("")
+            return
+        last = curve.pointN(curve.numPoints() - 1)
+        layer = self.iface.activeLayer()
+        origin = QgsPointXY(last.x(), last.y())
+        if isinstance(layer, QgsVectorLayer):
+            try:
+                origin = QgsCoordinateTransform(
+                    layer.crs(), self.canvas.mapSettings().destinationCrs(),
+                    QgsProject.instance()).transform(origin)
+            except Exception:  # noqa: BLE001 - an odd CRS
+                pass
+        measure = QgsDistanceArea()
+        measure.setSourceCrs(self.canvas.mapSettings().destinationCrs(),
+                             QgsProject.instance().transformContext())
+        measure.setEllipsoid(QgsProject.instance().ellipsoid())
+        meters = measure.measureLine(origin, point)
+        text = f"{meters / 1000:.2f} km" if meters >= 1000 else f"{meters:.1f} m"
+        if text != self.length.text():
+            self.length.setText(text)
+            self.adjustSize()
+            self._place()
+
     def finish(self):
         """End the sketch: QGIS finishes a feature on a right-click.
 
@@ -253,10 +299,58 @@ class SketchToolbar(QFrame):
                 f"sketch_toolbar.stop: mapToolSet was already disconnected: {err!r}",
                 "Keystone", Qgis.MessageLevel.Info)
         if not sip.isdeleted(self.canvas):
+            try:
+                self.canvas.xyCoordinates.disconnect(self._on_xy)
+            except (TypeError, RuntimeError):
+                pass
             self.canvas.removeEventFilter(self)
             self.canvas.removeAction(self.finish_action)
         self.hide()
         self.deleteLater()
+
+
+class SnapChip(QFrame):
+    """Vertex, edge, pixel tolerance, and which layers snap."""
+
+    def __init__(self, parent):
+        super().__init__(parent, Qt.WindowType.Popup)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        form = QFormLayout(self)
+        self.vertex = QCheckBox(tr("Vertex"))
+        self.edge = QCheckBox(tr("Edge"))
+        self.tolerance = QDoubleSpinBox()
+        self.tolerance.setRange(1, 100)
+        self.tolerance.setSuffix(tr(" px"))
+        self.layers = QComboBox()
+        self.layers.addItem(tr("Active layer"), False)
+        self.layers.addItem(tr("All layers"), True)
+        form.addRow(self.vertex)
+        form.addRow(self.edge)
+        form.addRow(tr("Tolerance"), self.tolerance)
+        form.addRow(tr("Snap to"), self.layers)
+        for widget in (self.vertex, self.edge):
+            widget.toggled.connect(self._apply)
+        self.tolerance.valueChanged.connect(self._apply)
+        self.layers.currentIndexChanged.connect(self._apply)
+        self._loading = False
+
+    def show_for(self, anchor):
+        self._loading = True
+        vertex, edge, tolerance, all_layers = read_snap()
+        self.vertex.setChecked(vertex)
+        self.edge.setChecked(edge)
+        self.tolerance.setValue(tolerance or 12)
+        self.layers.setCurrentIndex(1 if all_layers else 0)
+        self._loading = False
+        self.adjustSize()
+        self.move(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        self.show()
+
+    def _apply(self, *_args):
+        if self._loading:
+            return
+        apply_snap(self.vertex.isChecked(), self.edge.isChecked(),
+                   self.tolerance.value(), bool(self.layers.currentData()))
 
 
 def sketch_toolbar(iface, changes):

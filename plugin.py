@@ -23,6 +23,7 @@ from qgis.PyQt.QtWidgets import QToolBar
 
 from .attributes_pane import attributes_pane
 from .create_features import create_features_pane
+from .editor_tracking import watch_editor_tracking
 from .docked_tables import docked_tables
 from .layout_ribbon import layout_ribbons
 from .locate import locate_pane
@@ -260,6 +261,7 @@ class KeystonePlugin:
                 (1, lambda: WindowDresser(self.iface, changes)),
                 (1, lambda: attributes_pane(self.iface, changes)),
                 (1, lambda: create_features_pane(self.iface, changes)),
+                (1, lambda: watch_editor_tracking(self.iface, changes)),
                 (1, lambda: modify_features_pane(self.iface, changes)),
                 (1, lambda: locate_pane(self.iface, changes)),
                 (1, ribbon_step),

@@ -851,6 +851,278 @@ class KeystoneFixesTests(unittest.TestCase):
             pane.stop()
             pane.deleteLater()
 
+    def test_symbol_classes_follow_unique_values_rules_and_ranges(self):
+        from qgis.core import (
+            NULL, QgsCategorizedSymbolRenderer, QgsGraduatedSymbolRenderer,
+            QgsMarkerSymbol, QgsRendererCategory, QgsRendererRange,
+            QgsRuleBasedRenderer,
+        )
+        from keystone_under_test.create_features import symbol_classes
+
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=surfacetype:string&field=n:integer',
+            'Roads', 'memory')
+        symbol = QgsMarkerSymbol.createSimple(
+            {'color': '255,0,0,255', 'size': '3', 'name': 'circle'})
+        asphalt = QgsRendererCategory('Asphalt', symbol.clone(), 'Asphalt')
+        blank = QgsRendererCategory(NULL, symbol.clone(), 'Blank')
+        layer.setRenderer(QgsCategorizedSymbolRenderer(
+            '"surfacetype"', [asphalt, blank]))
+        classes = symbol_classes(layer)
+        self.assertEqual([row[0] for row in classes], ['Asphalt'])
+        self.assertEqual(classes[0][2], {'surfacetype': 'Asphalt'})
+
+        root = QgsRuleBasedRenderer.Rule(symbol.clone())
+        match = QgsRuleBasedRenderer.Rule(symbol.clone())
+        match.setFilterExpression("\"surfacetype\" = 'Gravel'")
+        match.setLabel('Gravel')
+        other = QgsRuleBasedRenderer.Rule(symbol.clone())
+        other.setFilterExpression('"surfacetype" IS NOT NULL')
+        other.setLabel('rest')
+        root.appendChild(match)
+        root.appendChild(other)
+        layer.setRenderer(QgsRuleBasedRenderer(root))
+        classes = symbol_classes(layer)
+        self.assertEqual([row[0] for row in classes], ['Gravel'])
+        self.assertEqual(classes[0][2], {'surfacetype': 'Gravel'})
+
+        band = QgsRendererRange(0, 10, symbol.clone(), 'low')
+        layer.setRenderer(QgsGraduatedSymbolRenderer('n', [band]))
+        classes = symbol_classes(layer)
+        self.assertEqual(classes[0][0], 'low')
+        self.assertEqual(classes[0][2], {})
+        self.assertIn('left empty', classes[0][3])
+
+    def test_create_features_waits_for_a_symbol_class(self):
+        from qgis.core import QgsCategorizedSymbolRenderer, QgsMarkerSymbol, QgsRendererCategory
+        from keystone_under_test.create_features import CreateFeaturesPane
+
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=surfacetype:string&field=owner:string',
+            'Roads', 'memory')
+        symbol = QgsMarkerSymbol.createSimple(
+            {'color': '0,128,0,255', 'size': '3', 'name': 'circle'})
+        layer.setRenderer(QgsCategorizedSymbolRenderer('surfacetype', [
+            QgsRendererCategory('Asphalt', symbol.clone(), 'Asphalt'),
+            QgsRendererCategory('Gravel', symbol.clone(), 'Gravel'),
+        ]))
+        self.project.addMapLayer(layer)
+        pane = CreateFeaturesPane(self.iface)
+        try:
+            self.win.show()
+            pane.show()
+            pane.refresh()
+            self.assertEqual(pane.list.count(), 1)
+            pane.list.setCurrentItem(pane.list.item(0))
+            pane._layer_clicked(pane.list.currentItem())
+            self.assertFalse(layer.isEditable())
+            labels = [pane.types.item(i).text() for i in range(pane.types.count())]
+            self.assertEqual(labels, ['Any', 'Asphalt', 'Gravel'])
+            pane.types.setCurrentRow(labels.index('Asphalt'))
+            pane._type_clicked(pane.types.currentItem())
+            self.assertTrue(layer.isEditable())
+            self.assertEqual(pane._active_presets.get('surfacetype'), 'Asphalt')
+            self.assertIn('surfacetype', pane.hint.text())
+
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(1, 1)))
+            feature['owner'] = 'kept'
+            self.assertTrue(layer.addFeature(feature))
+            pane._apply(layer, feature.id(),
+                        {'surfacetype': 'Asphalt', 'owner': 'other'})
+            saved = layer.getFeature(feature.id())
+            self.assertEqual(saved['surfacetype'], 'Asphalt')
+            self.assertEqual(saved['owner'], 'kept')
+            self.assertTrue(pane.same.isEnabled())
+            pane._same_as_last()
+            self.assertEqual(pane._active_presets.get('owner'), 'kept')
+            pane.refresh()
+            self.assertEqual(pane.types.currentItem().text(), 'Asphalt')
+            self.app.processEvents()
+        finally:
+            pane.stop()
+            pane.deleteLater()
+            self.app.processEvents()
+
+    def test_editor_tracking_fills_empty_created_fields_and_edits_on_save(self):
+        import getpass
+        from keystone_under_test.editor_tracking import EditorTracking, tracking_fields
+
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=name:string&field=created_user:string'
+            '&field=created_date:date&field=last_edited_user:string'
+            '&field=last_edited_date:string&field=editor_notes:string',
+            'Tracked', 'memory')
+        self.assertTrue(layer.isValid(), layer.error().message())
+        found = tracking_fields(layer)
+        self.assertEqual(found['created_user'], 'created_user')
+        self.assertEqual(found['edited_user'], 'last_edited_user')
+        self.assertNotIn('editor_notes', found.values())
+        plain = self.layer()
+        self.project.addMapLayer(layer)
+        tracker = EditorTracking()
+        try:
+            self.assertNotIn(plain, tracker._layers)
+            self.assertIn(layer, tracker._layers)
+            layer.startEditing()
+            kept = QgsFeature(layer.fields())
+            kept.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(0, 0)))
+            kept['name'] = 'kept'
+            kept['created_user'] = 'already'
+            self.assertTrue(layer.addFeature(kept))
+            saved = layer.getFeature(kept.id())
+            self.assertEqual(saved['created_user'], 'already')
+            self.assertEqual(saved['last_edited_user'], getpass.getuser())
+            self.assertTrue(saved['created_date'])
+            self.assertTrue(layer.commitChanges(), layer.commitErrors())
+
+            layer.startEditing()
+            fid = next(feature.id() for feature in layer.getFeatures()
+                       if feature['created_user'] == 'already')
+            layer.changeAttributeValue(fid, layer.fields().lookupField('name'), 'renamed')
+            self.assertTrue(layer.commitChanges(), layer.commitErrors())
+            after = layer.getFeature(fid)
+            self.assertEqual(after['created_user'], 'already')
+            self.assertEqual(after['name'], 'renamed')
+            self.assertEqual(after['last_edited_user'], getpass.getuser())
+        finally:
+            tracker.stop()
+
+    def test_value_relation_names_drop_when_the_related_layer_changes(self):
+        records = QgsVectorLayer(
+            'None?field=GlobalID:string&field=Name:string', 'Records', 'memory')
+        for key, name in (('aaa', 'Deed A'), ('bbb', 'Deed B')):
+            feature = QgsFeature(records.fields())
+            feature['GlobalID'] = key
+            feature['Name'] = name
+            records.dataProvider().addFeatures([feature])
+        self.project.addMapLayer(records)
+        config = {'Layer': records.id(), 'Key': 'GlobalID', 'Value': 'Name',
+                  'OrderByValue': True}
+        try:
+            rows = A._relation_rows(config)
+            self.assertEqual([name for _key, name in rows], ['Deed A', 'Deed B'])
+            self.assertIn(records.id(), A._RELATION_WATCHED)
+            records.startEditing()
+            extra = QgsFeature(records.fields())
+            extra['GlobalID'] = 'ddd'
+            extra['Name'] = 'Deed D'
+            self.assertTrue(records.addFeature(extra))
+            self.assertNotIn((records.id(), 'GlobalID', 'Name'), A._RELATION_ROWS)
+            again = [name for _key, name in A._relation_rows(config)]
+            self.assertIn('Deed D', again)
+            layer_id = records.id()
+            self.project.removeMapLayer(layer_id)
+            self.assertNotIn(layer_id, A._RELATION_WATCHED)
+            self.assertFalse(any(key[0] == layer_id for key in A._RELATION_ROWS))
+        finally:
+            A._RELATION_ROWS.clear()
+
+    def test_locate_can_search_past_the_current_map_and_remembers(self):
+        import json
+        from qgis.core import QgsSettings
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=title:string', 'Places', 'memory')
+        for x, name in ((0, 'Oak School'), (5000, 'Oak Hall')):
+            feature = QgsFeature(layer.fields())
+            feature['title'] = name
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, 0)))
+            layer.dataProvider().addFeatures([feature])
+        layer.setDisplayExpression('"title"')
+        self.project.addMapLayer(layer)
+        self.canvas.setDestinationCrs(QgsCoordinateReferenceSystem('EPSG:3857'))
+        settings = QgsSettings()
+        before = settings.value(locate.RECENT_KEY, None)
+        pane = locate.LocatePane(self.iface)
+        try:
+            near = pane.find_in_other_layers('oak', QgsRectangle(-10, -10, 10, 10))
+            whole = pane.find_in_other_layers('oak', None)
+            self.assertEqual(sum(len(rows) for _name, rows in near), 1)
+            self.assertEqual(sum(len(rows) for _name, rows in whole), 2)
+            pane.search.setText('oak')
+            pane.run()
+            self.assertIn('current map', pane.status.text())
+            self.assertFalse(pane.whole.isHidden())
+            recent = json.loads(settings.value(locate.RECENT_KEY))
+            self.assertEqual(recent[0], 'oak')
+        finally:
+            pane.stop()
+            pane.deleteLater()
+            if before is None:
+                settings.remove(locate.RECENT_KEY)
+            else:
+                settings.setValue(locate.RECENT_KEY, before)
+
+    def test_snapping_chip_stores_vertex_edge_and_tolerance(self):
+        from keystone_under_test.snapping import apply_snap, read_snap
+        apply_snap(True, True, 15, False)
+        vertex, edge, tolerance, all_layers = read_snap()
+        self.assertTrue(vertex)
+        self.assertTrue(edge)
+        self.assertEqual(tolerance, 15)
+        self.assertFalse(all_layers)
+        apply_snap(False, True, 8, True)
+        vertex, edge, tolerance, all_layers = read_snap()
+        self.assertFalse(vertex)
+        self.assertTrue(edge)
+        self.assertEqual(tolerance, 8)
+        self.assertTrue(all_layers)
+
+    def test_empty_sketch_is_the_only_right_click_the_menu_takes(self):
+        from keystone_under_test.canvas_menu import _sketch_points
+
+        class Empty:
+            def captureCurve(self):
+                return None
+
+        class Curve:
+            def numPoints(self):
+                return 2
+
+        class Drawing:
+            def captureCurve(self):
+                return Curve()
+
+        self.assertEqual(_sketch_points(Empty()), 0)
+        self.assertEqual(_sketch_points(Drawing()), 2)
+        self.assertIsNone(_sketch_points(object()))
+
+    def test_segment_length_uses_the_last_sketch_vertex(self):
+        from qgis.core import QgsPoint
+        from qgis.gui import QgsMapTool
+        from unittest.mock import patch
+        from keystone_under_test import sketch_toolbar as sketch
+
+        layer = self.layer()
+        self.canvas.setDestinationCrs(layer.crs())
+        self.iface.activeLayer.return_value = layer
+
+        class Curve:
+            def numPoints(self):
+                return 1
+
+            def pointN(self, _index):
+                return QgsPoint(0, 0)
+
+        class Tool(QgsMapTool):
+            def captureCurve(self):
+                return Curve()
+
+        bar = sketch.SketchToolbar(self.iface)
+        try:
+            self.canvas.setMapTool(Tool(self.canvas))
+            with patch.object(sketch, 'tool_mode', return_value=sketch.CAPTURE):
+                bar._on_xy(QgsPointXY(100, 0))
+            self.assertTrue(bar.length.text().endswith('m'))
+            self.assertNotEqual(bar.length.text(), '')
+        finally:
+            bar.stop()
+
+    def test_huge_layers_show_an_uncounted_mark(self):
+        from keystone_under_test import symbology_pane as pane_module
+        self.assertEqual(pane_module.count_text(None, 'road'), '—')
+        self.assertEqual(pane_module.count_text({'road': 2}, 'road'), '2')
+
 
 if __name__ == '__main__':
     unittest.main()

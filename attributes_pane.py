@@ -53,8 +53,11 @@ def _layer_editable(layer):
 
 
 # (related layer id, key field, value field) -> [(key, label), ...]
-# shortcut: cached for the QGIS session, reload Keystone after records are added.
+# Dropped when that layer gains or loses a feature, so a new record shows up
+# without reloading Keystone.
 _RELATION_ROWS = {}
+_RELATION_WATCHED = set()
+_PROJECT_HOOKED = False
 _SLOW_WIDGETS = {"ValueRelation", "RelationReference"}
 
 
@@ -104,6 +107,42 @@ def _one_relation(config, column, value):
     return next(related.getFeatures(request), None)
 
 
+def _forget_relations(layer_id):
+    """Drop cached value-relation rows for one layer."""
+    for key in list(_RELATION_ROWS):
+        if key[0] == layer_id:
+            _RELATION_ROWS.pop(key, None)
+
+
+def _layers_gone(layer_ids):
+    """A removed layer must be watched again if the project reloads it."""
+    for layer_id in layer_ids or []:
+        _RELATION_WATCHED.discard(layer_id)
+        _forget_relations(layer_id)
+
+
+def _hook_project():
+    global _PROJECT_HOOKED
+    if _PROJECT_HOOKED:
+        return
+    _PROJECT_HOOKED = True
+    QgsProject.instance().layersRemoved.connect(_layers_gone)
+
+
+def _watch_relation(related):
+    _hook_project()
+    if related is None or related.id() in _RELATION_WATCHED:
+        return
+    _RELATION_WATCHED.add(related.id())
+
+    def drop(*_args):
+        _forget_relations(related.id())
+
+    for signal in (related.featureAdded, related.featuresDeleted,
+                   related.committedFeaturesAdded, related.committedFeaturesRemoved):
+        signal.connect(drop)
+
+
 def _relation_rows(config):
     """Every key and label for a value-relation setup, fetched once."""
     ident = (str(config.get("Layer")), config.get("Key"), config.get("Value"))
@@ -112,6 +151,7 @@ def _relation_rows(config):
         return cached
     related = QgsValueRelationFieldFormatter.resolveLayer(
         config, QgsProject.instance())
+    _watch_relation(related)
     rows = []
     if related is not None:
         key_name = config.get("Key") or ""

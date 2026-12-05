@@ -190,14 +190,16 @@ layer and choose **Symbology**. The pane follows the active vector layer.
 
 *Edit › Features › Create* opens the **Create Features** pane, as in Pro:
 
-- One **feature template** per editable layer, and one per category for layers drawn with
-  categorized symbology (a template for each road class, say), with the layer's own symbol. Type in
-  the search box to filter.
-- Click a template and the layer goes into edit mode, becomes the active layer and the tools for its
-  geometry show below: Point; Line, Arc, Bézier, Freehand, Trace, Right Angle and the shapes
-  (rectangle, circle, ellipse, regular polygon) for lines and polygons.
-- **Template attributes**: give a template default values (e.g. Status = Active, Road Class = Local).
-  New features get them for every field they leave empty. They're saved in the project.
+- One row per editable layer. Type in the search box to filter by layer or symbol class.
+- Click a layer drawn with unique values, a rule that is one field equal to one value, or
+  graduated ranges, and the classes are listed underneath (Asphalt, Gravel, …). Click a class
+  and that value is written on each new feature. A graduated range is listed but not written,
+  because it is not one value. **Any** leaves the class field empty. A one-line note says what
+  will be filled in. **Same as last** copies the attributes of the feature you just created.
+- The layer goes into edit mode and the tools for its geometry show below: Point; Line, Arc,
+  Bézier, Freehand, Trace and the shapes (rectangle, circle, ellipse, regular polygon) for lines
+  and polygons. Defaults already saved in the project are still applied. The pane does not list
+  every field.
 - While a construction tool is active, a **sketch toolbar** floats at the bottom of the map: Line,
   Arc, Bézier, Freehand, Trace, Snapping, Advanced Digitizing (constraints), Undo vertex, **Finish
   (F2)** and Cancel. With the Vertex tool (Pro's Edit Vertices) it shows Snapping, Advanced
