@@ -36,6 +36,8 @@ from .util import pro_icon, tr
 
 OBJECT_NAME = "WorkspaceCreateFeatures"
 PRESET_KEY = "presets"           # project entry scope "keystone"
+# Same as last copies attributes. These names are ids, so they stay empty.
+_SKIP_COPY = {"fid", "ogcfid", "objectid", "globalid", "guid", "uuid"}
 SCOPE = "keystone"
 OLD_SCOPE = "workspace_ribbon"  # projects saved before the rename
 LAYER_ROLE = Qt.ItemDataRole.UserRole
@@ -565,7 +567,7 @@ class CreateFeaturesPane(QDockWidget):
         remembered = {}
         for field in layer.fields():
             name = field.name()
-            if name.lower() in ("fid", "ogc_fid", "objectid"):
+            if name.lower().replace("_", "") in _SKIP_COPY:
                 continue
             value = fresh.attribute(name)
             if value is None or str(value) in ("", "NULL"):

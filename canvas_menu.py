@@ -233,7 +233,9 @@ def copy_to_scratch(project, layer, features):
     scratch.dataProvider().addAttributes(list(layer.fields()))
     scratch.updateFields()
     out = []
+    from .explore import complete_feature
     for feature in clones:
+        feature = complete_feature(layer, feature)
         copy = QgsFeature(scratch.fields())
         copy.setGeometry(feature.geometry())
         copy.setAttributes(feature.attributes())

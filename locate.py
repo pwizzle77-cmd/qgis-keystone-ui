@@ -7,7 +7,7 @@ Type and press Enter. Searched, in this order:
 * **Addresses** — point layers with full-address fields or house number + street name;
   every word must match ("123 main" finds 123 NW Main St).
 * **Streets** — line layers with street-name fields: each street name once, zooming to
-  all of its segments.
+  all of its segments. At most 25 names are listed; the status says when more match.
 * **Parcels** — polygon layers with a parcel-number field (ParcelNumber,
   ParcelID, PIN… or Name on a layer called Parcels): the number as typed, with or without the
   section-township-range part.
@@ -175,6 +175,7 @@ class LocatePane(QDockWidget):
         self.iface = iface
         self.canvas = iface.mapCanvas()
         self.marker = None
+        self._streets_truncated = False
         body = QWidget()
         box = QVBoxLayout(body)
         box.setContentsMargins(4, 4, 4, 4)
@@ -280,6 +281,7 @@ class LocatePane(QDockWidget):
         self.whole.hide()
         if not text:
             return
+        self._streets_truncated = False
         self._remember(text)
         layer, field = self._scope()
         map_only = layer is None and not whole
@@ -304,11 +306,7 @@ class LocatePane(QDockWidget):
         if map_only:
             self.whole.show()
         if total:
-            message = tr("{} found. Click one to go there.").format(total)
-            if map_only:
-                message = tr("{} found in the current map. "
-                             "Search the whole map for the rest.").format(total)
-            self.status.setText(message)
+            self.status.setText(self._result_message(total, map_only))
             first = self.tree.topLevelItem(0).child(0)
             if total == 1 and first is not None:
                 self.tree.setCurrentItem(first)
@@ -317,12 +315,28 @@ class LocatePane(QDockWidget):
             self.status.setText(tr("Nothing found in {}.").format(self._scope()[0].name()))
         elif map_only:
             self.status.setText(tr(
-                "Nothing found in the current map. Search the whole map, "
-                "or try OpenStreetMap."))
+                "Nothing found. Addresses, streets, and parcels cover the "
+                "whole project. Other layers are the current map, in the "
+                "display field. Search the whole map, or try OpenStreetMap."))
             self.web.show()
         else:
             self.status.setText(tr("Nothing found in the map's layers."))
             self.web.show()
+
+    def _result_message(self, total, map_only):
+        if map_only:
+            message = tr(
+                "{0} found. Addresses, streets, and parcels cover the whole "
+                "project. Other layers are the current map, in the display "
+                "field. Search the whole map, or pick a layer, for the rest."
+            ).format(total)
+        else:
+            message = tr("{0} found. Click one to go there.").format(total)
+        if self._streets_truncated:
+            message += " " + tr(
+                "Only the first {0} street names are listed. Each listed "
+                "street includes all of its segments.").format(MAX_RESULTS)
+        return message
 
     def _remember(self, text):
         from qgis.core import QgsSettings
@@ -437,19 +451,26 @@ class LocatePane(QDockWidget):
 
     def find_streets(self, text):
         words = _words(text)
+        self._streets_truncated = False
         if not words or words[0][0].isdigit() and len(words) > 1:
             return []   # "123 Main" is an address
         out = []
         for layer in _street_layers():
-            out += self._streets_in(layer, words)
-        return out[:MAX_RESULTS]
+            rows, truncated = self._streets_in(layer, words)
+            self._streets_truncated = self._streets_truncated or truncated
+            out += rows
+        if len(out) > MAX_RESULTS:
+            self._streets_truncated = True
+            out = out[:MAX_RESULTS]
+        return out
 
     def _streets_in(self, layer, words):
+        """``(rows, more names exist)``. Every row has all of that street's segments."""
         full = _field(layer, FULL_NAME_FIELDS)
         expr = (QgsExpression.quotedColumnRef(full)
                 if full else _concat(layer, STREET_PARTS))
         if not expr:
-            return []
+            return [], False
         evaluator = QgsExpression(expr)
         ctx = QgsExpressionContext(
             QgsExpressionContextUtils.globalProjectLayerScopes(layer))
@@ -457,17 +478,17 @@ class LocatePane(QDockWidget):
         request = QgsFeatureRequest().setFilterExpression(
             _all_words(expr, words))
         request.setFlags(QgsFeatureRequest.Flag.NoGeometry)
-        request.setLimit(2000)
         for feature in layer.getFeatures(request):
             ctx.setFeature(feature)
             name = re.sub(r"\s+", " ", str(evaluator.evaluate(ctx) or "")) \
                 .strip()
             if name:
                 names.setdefault(name, []).append(feature.id())
-            if len(names) > MAX_RESULTS:
-                break
-        return [(name.title(), ("feature", layer.id(), fids))
-                for name, fids in sorted(names.items())][:MAX_RESULTS]
+        items = sorted(names.items())
+        truncated = len(items) > MAX_RESULTS
+        rows = [(name.title(), ("feature", layer.id(), fids))
+                for name, fids in items[:MAX_RESULTS]]
+        return rows, truncated
 
     def find_parcels(self, text):
         token = text.strip()

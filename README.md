@@ -157,14 +157,16 @@ As in Pro, these tabs change the layer right from the ribbon, without opening La
 
 As in Pro, selecting features opens an **Attributes** pane (tabbed with the Catalog):
 
-- The top half lists the selected features of every layer, grouped by layer and named by the layer's
-  display expression. Click a feature to edit it; click the layer to change a field on **all** its
-  selected features at once (then *apply changes*).
+- The top half lists the selected features of **checked** layers, grouped by layer and named by the
+  layer's display expression. An unchecked layer stays out of the list. A layer shows the first 1,000
+  selected features, then a line for how many more there are. Click a feature to edit it. Click the
+  layer name to change a field on **all** of its selected features, including the ones past 1,000.
 - The bottom half shows the feature's fields stacked vertically, using the layer's own attribute
-  form, so value maps, lookup drop-downs, date pickers and constraints work as in the layer's form.
+  form, so value maps, date pickers and constraints work as in the layer's form. Value-relation and
+  relation-reference fields are dropdowns. **(no selection)** stores a null.
 - **Auto Apply** (on by default): a click in the fields starts editing on that layer, and each change
-  is written as you type. *Save Edits* still commits to the data source. Turn Auto Apply off to get an
-  **Apply** button instead.
+  is written as you type, including a change made on the layer row. *Save Edits* still commits to the
+  data source. Turn Auto Apply off to get an **Apply** button instead.
 - The pane opens by itself after a selection with a **Select** tool or **Select By Attributes / Form**;
   while open it follows every selection. Open it any time from *Map › Selection › Attributes* or
   *Edit › Features › Attributes*.
@@ -180,8 +182,12 @@ layer and choose **Symbology**. The pane follows the active vector layer.
 
 - **Primary symbology** is Single Symbol, Unique Values, Graduated Colors, or Graduated
   Symbols. The map updates as you change the field, color scheme, method, or class count.
-- Click a class swatch to set that class's color. Edit the label in the list. **Add all
-  values** lists the field. **Format symbol** opens the full QGIS symbol editor.
+- Click a class swatch to change that class's color. The rest of the symbol stays (hatch, outline,
+  size). On Graduated Symbols, the color button changes the color of every class and leaves the
+  sizes alone. Changing the class count again starts from the color those classes had before
+  the button. Edit the label in the list. **Add all values** lists the field. **Format symbol**
+  opens the full QGIS symbol editor. On a layer with more than 50,000 features the count column
+  is a dash, and the pane says why.
 - **More options** opens QGIS layer styling for rule-based symbols, rasters, and manual
   class breaks. Opening this pane does not replace a symbology it does not edit.
 - Undo and Redo in the pane step through symbology changes.
@@ -196,6 +202,7 @@ layer and choose **Symbology**. The pane follows the active vector layer.
   and that value is written on each new feature. A graduated range is listed but not written,
   because it is not one value. **Any** leaves the class field empty. A one-line note says what
   will be filled in. **Same as last** copies the attributes of the feature you just created.
+  GlobalID, GUID, and UUID are left empty.
 - The layer goes into edit mode and the tools for its geometry show below: Point; Line, Arc,
   Bézier, Freehand, Trace and the shapes (rectangle, circle, ellipse, regular polygon) for lines
   and polygons. Defaults already saved in the project are still applied. The pane does not list
@@ -221,6 +228,13 @@ list of native QGIS tools, grouped into General, Alignment, Construct, Divide, R
 Opted-in plugin tools appear in their declared groups as well, such as Align Edge under Alignment.
 Pick a tool to start it; the box below says what it does and how to use it.
 
+## Editor tracking
+
+When a layer already has `created_user`, `created_date`, `last_edited_user`, or `last_edited_date`,
+Keystone fills the created fields if they are empty and the last-edited fields when you create or
+save a feature. `createdby` and `lasteditedby` are the same fields. WhoEntered and LastUpdatedBy
+are left for the addressing tools.
+
 ## Explore and Locate
 
 - **Explore** (*Map › Navigate*) works like Pro's: drag to pan, wheel to zoom, and **click a
@@ -232,15 +246,19 @@ Pick a tool to start it; the box below says what it does and how to use it.
     MGRS / US National Grid, UTM;
   - **addresses** (start with the house number: *123 main*): point layers with address fields;
   - **streets** (*main st*): line layers with a full street name
-    field (FULLNAME…), each street once, zooming to all its segments;
+    field (FULLNAME…), each street once, zooming to all of its segments. The list stops at 25
+    names and says when more match;
   - **parcels** (*12-4S-16-02942-000* or part of it): layers with a parcel-number field (ParcelNo,
-    ParcelID, PIN…).
-  - **every other layer**, in all of its fields (*oak elementary* finds a school named Oak Grove
-    Elementary). Web services (WFS, ArcGIS feature services) are left out here because each search
-    would go over the network.
+    ParcelID, PIN…). Addresses, streets, and parcels search the whole project.
+  - **every other layer**, in its display field, inside the current map (*oak elementary* finds a
+    school named Oak Grove Elementary). Web services (WFS, ArcGIS feature services) are left out
+    here because each search would go over the network.
 
   **Search in** picks where to look: **All layers** (the default) or one layer, and **Field** narrows
-  that layer to one field or **All fields**. With a layer picked, only that layer is searched.
+  that layer to one field or **All fields**. With a layer picked, only that layer is searched, in
+  every field, including features off the map. **Search the whole map** widens the other layers
+  from the current view to the whole project. Addresses, streets, and parcels already cover the
+  whole project.
 
   Click a result to zoom to it; features flash and coordinates get a pin. When nothing matches, a
   button searches OpenStreetMap.
@@ -347,7 +365,7 @@ Changed or added:
 | Rebuild | Switch off and on | **Plugins › Keystone › Rebuild Ribbon** picks up plugins enabled after start-up |
 | ArcSkin | — | Switching Keystone on turns ArcSkin's look off (both at once would fight over the window) |
 | Settings | `arcskin/…` keys, `ArcSkin` icon theme | Its own `keystone/…` keys and `Keystone` icon theme, so the two plugins don't overwrite each other |
-| Translations | English, Polish | English only (for now) |
+| Translations | English, Polish | Dutch, French, German, Italian, Japanese, Polish, European Portuguese, Simplified Chinese, Spanish, and Swedish (machine-made). Brazilian Portuguese and Traditional Chinese stay English |
 
 The changed code includes `ribbon.py`, `custom_ribbon.py` (profile-local custom tabs),
 `tool_placements.py` (optional tool declarations), `modify_features.py`, `layouts.py`,
@@ -358,8 +376,7 @@ The changed code includes `ribbon.py`, `custom_ribbon.py` (profile-local custom 
 ## Install
 
 **From a zip:** download the release zip, then in QGIS go to *Plugins › Manage and Install Plugins ›
-Install from ZIP*. The plugin is marked experimental: if it isn't listed, tick *Show also experimental
-plugins* in the Settings tab.
+Install from ZIP*. Enable Keystone in the Plugin Manager.
 
 **From source:** copy this repository into your QGIS profile's `python/plugins` folder as
 `keystone` (on Windows, `%APPDATA%\QGIS\QGIS4\profiles\default\python\plugins`, or `QGIS3` for

@@ -17,6 +17,7 @@ spec.loader.exec_module(package)
 from qgis.core import QgsApplication, QgsCoordinateReferenceSystem, QgsEditorWidgetSetup, QgsFeature, QgsFieldConstraints, QgsGeometry, QgsPointXY, QgsPrintLayout
 from qgis.core import QgsProject, QgsRectangle, QgsVectorLayer
 from qgis.gui import QgsGui, QgsMapCanvas, QgsMessageBar
+from qgis.PyQt import sip
 from qgis.PyQt.QtGui import QAction
 from qgis.PyQt.QtWidgets import (
     QLineEdit, QMainWindow, QMenu, QToolBar, QWidget,
@@ -236,6 +237,76 @@ class KeystoneFixesTests(unittest.TestCase):
         self.assertEqual(edit.text(), 'ccc')
         self.assertTrue(self.pane.apply())
         self.assertEqual(layer.getFeature(fids['two'])['CreatedByRecord'], 'ccc')
+        box.setCurrentIndex(0)
+        self.assertTrue(box._cleared)
+        self.assertTrue(self.pane.apply())
+        from qgis.core import NULL
+        self.assertEqual(layer.getFeature(fids['two'])['CreatedByRecord'], NULL)
+
+    def test_multi_edit_writes_every_selected_feature(self):
+        from qgis.PyQt.QtWidgets import QLineEdit
+        layer = self.layer()
+        layer.startEditing()
+        layer.selectAll()
+        settings = Mock()
+        settings.value.return_value = True
+        with patch.object(A, 'QgsSettings', return_value=settings):
+            self.pane = A.AttributesPane(self.iface)
+        self.win.show()
+        self.pane.show()
+        self.pane.refresh()
+        self.pane.tree.setCurrentItem(self.pane.tree.topLevelItem(0))
+        self.assertIsNone(self.pane.form_fid)
+        edit = self.pane.form.findChild(QLineEdit, 'name')
+        self.assertIsNotNone(edit)
+        edit.setText('both')
+        self.assertTrue(self.pane.apply())
+        self.assertEqual(
+            [feature['name'] for feature in layer.getFeatures()],
+            ['both', 'both'])
+        self.pane.save_timer.stop()
+        self.pane._value_changed('name', 'again', False)
+        self.assertTrue(self.pane.save_timer.isActive())
+
+    def test_a_relation_reference_uses_the_same_dropdown(self):
+        from qgis.core import QgsRelation
+        from qgis.PyQt.QtWidgets import QComboBox
+        owners = QgsVectorLayer(
+            'None?field=id:integer&field=name:string', 'Owners', 'memory')
+        for key, name in ((1, 'Ada'), (2, 'Bea')):
+            feature = QgsFeature(owners.fields())
+            feature.setAttributes([key, name])
+            owners.dataProvider().addFeatures([feature])
+        owners.setDisplayExpression('"name"')
+        self.project.addMapLayer(owners)
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=owner_id:integer', 'Parcels', 'memory')
+        feature = QgsFeature(layer.fields())
+        feature.setAttributes([1])
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(0, 0)))
+        layer.dataProvider().addFeatures([feature])
+        self.project.addMapLayer(layer)
+        relation = QgsRelation()
+        relation.setId('owners')
+        relation.setName('owners')
+        relation.setReferencingLayer(layer.id())
+        relation.setReferencedLayer(owners.id())
+        relation.addFieldPair('owner_id', 'id')
+        self.project.relationManager().addRelation(relation)
+        layer.setEditorWidgetSetup(0, QgsEditorWidgetSetup('RelationReference', {
+            'Relation': relation.id(), 'AllowNULL': True}))
+        layer.startEditing()
+        settings = Mock()
+        settings.value.return_value = True
+        with patch.object(A, 'QgsSettings', return_value=settings):
+            self.pane = A.AttributesPane(self.iface)
+        self.win.show()
+        self.pane.show()
+        fid = next(layer.getFeatures()).id()
+        self.pane._show_feature(layer, fid)
+        box = self.pane._relation_boxes['owner_id']
+        self.assertIsInstance(box, QComboBox)
+        self.assertEqual(box.currentText(), 'Ada')
 
     def test_the_selection_chip_skips_a_layer_with_no_spatial_index(self):
         from qgis.PyQt.QtCore import QPoint
@@ -811,10 +882,11 @@ class KeystoneFixesTests(unittest.TestCase):
             self.assertIsInstance(layer.renderer(), QgsRuleBasedRenderer)
             self.assertIn('does not edit', pane.note_page.text())
 
+            # A dialog left on the window crashes project.clear in this QGIS.
             dialog = QgsSymbolSelectorDialog(
-                marker.clone(), QgsStyle.defaultStyle(), layer, self.win)
+                marker.clone(), QgsStyle.defaultStyle(), layer, None)
             dialog.close()
-            dialog.deleteLater()
+            sip.delete(dialog)
 
             pane.primary.setCurrentIndex(pane.primary.findData('unique'))
             renderer = layer.renderer()
@@ -850,6 +922,57 @@ class KeystoneFixesTests(unittest.TestCase):
         finally:
             pane.stop()
             pane.deleteLater()
+
+    def test_class_color_keeps_size_and_outline(self):
+        from qgis.PyQt.QtGui import QColor
+        from qgis.core import QgsMarkerSymbol
+        from keystone_under_test import symbology_pane as pane_module
+
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=kind:string&field=n:integer',
+            'Dots', 'memory')
+        for index, kind in enumerate(('road', 'water')):
+            feature = QgsFeature(layer.fields())
+            feature['kind'] = kind
+            feature['n'] = index * 5
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(index, index)))
+            layer.dataProvider().addFeature(feature)
+        marker = QgsMarkerSymbol.createSimple({
+            'name': 'circle', 'color': '0,128,0,255', 'size': '8',
+            'outline_color': '0,0,255,255', 'outline_width': '0.6'})
+        renderer, _truncated = pane_module.unique_renderer(
+            layer, 'kind', None, marker)
+        classes = renderer.categories()
+        sized = pane_module.recolor(classes[0].symbol(), size=11)
+        outline = sized.symbolLayer(0).strokeColor().name()
+        renderer.updateCategorySymbol(0, sized)
+        painted = pane_module.paint_class(renderer, 0, QColor('red'))
+        back = painted.categories()[0]
+        symbol = back.symbol()
+        self.assertEqual(symbol.color().name(), '#ff0000')
+        self.assertAlmostEqual(symbol.symbolLayer(0).size(), 11)
+        self.assertEqual(symbol.symbolLayer(0).strokeColor().name(), outline)
+
+        sized_renderer = pane_module.graduated_renderer(
+            layer, 'n', 3, 'EqualInterval', None, marker,
+            size=True, min_size=4, max_size=18)
+        before = sized_renderer.ranges()
+        kept = [class_range.symbol().symbolLayer(0).size()
+                for class_range in before]
+        colored = pane_module.paint_size_color(sized_renderer, QColor('blue'))
+        ranges = colored.ranges()
+        self.assertEqual(
+            [class_range.symbol().symbolLayer(0).size() for class_range in ranges],
+            kept)
+        self.assertEqual(ranges[0].symbol().color().name(), '#0000ff')
+        self.assertEqual(ranges[-1].symbol().color().name(), '#0000ff')
+        old_limit = pane_module.COUNT_LIMIT
+        pane_module.COUNT_LIMIT = 1
+        try:
+            self.assertIsNone(pane_module.value_counts(layer, 'kind'))
+            self.assertIn('skipped', pane_module.counts_note())
+        finally:
+            pane_module.COUNT_LIMIT = old_limit
 
     def test_symbol_classes_follow_unique_values_rules_and_ranges(self):
         from qgis.core import (
@@ -898,7 +1021,8 @@ class KeystoneFixesTests(unittest.TestCase):
         from keystone_under_test.create_features import CreateFeaturesPane
 
         layer = QgsVectorLayer(
-            'Point?crs=EPSG:3857&field=surfacetype:string&field=owner:string',
+            'Point?crs=EPSG:3857&field=surfacetype:string&field=owner:string'
+            '&field=globalid:string',
             'Roads', 'memory')
         symbol = QgsMarkerSymbol.createSimple(
             {'color': '0,128,0,255', 'size': '3', 'name': 'circle'})
@@ -927,12 +1051,14 @@ class KeystoneFixesTests(unittest.TestCase):
             feature = QgsFeature(layer.fields())
             feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(1, 1)))
             feature['owner'] = 'kept'
+            feature['globalid'] = 'abc'
             self.assertTrue(layer.addFeature(feature))
             pane._apply(layer, feature.id(),
                         {'surfacetype': 'Asphalt', 'owner': 'other'})
             saved = layer.getFeature(feature.id())
             self.assertEqual(saved['surfacetype'], 'Asphalt')
             self.assertEqual(saved['owner'], 'kept')
+            self.assertNotIn('globalid', pane._last)
             self.assertTrue(pane.same.isEnabled())
             pane._same_as_last()
             self.assertEqual(pane._active_presets.get('owner'), 'kept')
@@ -1042,6 +1168,8 @@ class KeystoneFixesTests(unittest.TestCase):
             pane.search.setText('oak')
             pane.run()
             self.assertIn('current map', pane.status.text())
+            self.assertIn('display field', pane.status.text())
+            self.assertIn('whole project', pane.status.text())
             self.assertFalse(pane.whole.isHidden())
             recent = json.loads(settings.value(locate.RECENT_KEY))
             self.assertEqual(recent[0], 'oak')
@@ -1052,6 +1180,58 @@ class KeystoneFixesTests(unittest.TestCase):
                 settings.remove(locate.RECENT_KEY)
             else:
                 settings.setValue(locate.RECENT_KEY, before)
+
+    def test_a_click_reads_the_label_and_the_pop_up_reads_the_rest(self):
+        from qgis.core import QgsUnsetAttributeValue
+        from keystone_under_test.explore import complete_feature, hit_request
+        from keystone_under_test.canvas_menu import copy_to_scratch
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=name:string&field=owner:string',
+            'Places', 'memory')
+        feature = QgsFeature(layer.fields())
+        feature.setAttributes(['School', 'Ada'])
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(0, 0)))
+        layer.dataProvider().addFeatures([feature])
+        layer.setDisplayExpression('"name"')
+        self.project.addMapLayer(layer)
+        # A memory layer still returns every field. A database click does not.
+        thin = next(layer.getFeatures(hit_request(layer, QgsRectangle(-1, -1, 1, 1))))
+        owner = layer.fields().indexOf('owner')
+        thin.setAttribute(owner, QgsUnsetAttributeValue())
+        self.assertTrue(thin.isUnsetValue(owner))
+        self.assertEqual(thin['name'], 'School')
+        self.assertEqual(complete_feature(layer, thin)['owner'], 'Ada')
+        scratch = copy_to_scratch(self.project, layer, [thin])
+        self.assertEqual(next(scratch.getFeatures())['owner'], 'Ada')
+
+    def test_street_search_keeps_every_segment_of_a_listed_name(self):
+        layer = QgsVectorLayer(
+            'LineString?crs=EPSG:3857&field=fullname:string', 'Roads', 'memory')
+
+        def add(name, x):
+            feature = QgsFeature(layer.fields())
+            feature.setAttributes([name])
+            feature.setGeometry(QgsGeometry.fromPolylineXY(
+                [QgsPointXY(x, 0), QgsPointXY(x + 1, 0)]))
+            ok, added = layer.dataProvider().addFeatures([feature])
+            self.assertTrue(ok)
+            return added[0].id()
+
+        alpha_1 = add('Alpha St', 0)
+        add('Beta St', 10)
+        alpha_2 = add('Alpha St', 20)
+        self.project.addMapLayer(layer)
+        pane = locate.LocatePane(self.iface)
+        try:
+            with patch.object(locate, 'MAX_RESULTS', 1):
+                rows, truncated = pane._streets_in(layer, ['st'])
+            self.assertTrue(truncated)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][0], 'Alpha St')
+            self.assertCountEqual(rows[0][1][2], [alpha_1, alpha_2])
+        finally:
+            pane.stop()
+            pane.deleteLater()
 
     def test_snapping_chip_stores_vertex_edge_and_tolerance(self):
         from keystone_under_test.snapping import apply_snap, read_snap

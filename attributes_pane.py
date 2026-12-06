@@ -18,7 +18,7 @@ vertically for quick editing.
 """
 
 from qgis.core import (
-    Qgis, QgsEditorWidgetSetup, QgsExpression, QgsExpressionContext,
+    NULL, Qgis, QgsEditorWidgetSetup, QgsExpression, QgsExpressionContext,
     QgsExpressionContextUtils, QgsFeatureRequest, QgsMessageLog, QgsProject,
     QgsSettings, QgsValueRelationFieldFormatter, QgsVectorLayer,
 )
@@ -143,6 +143,51 @@ def _watch_relation(related):
         signal.connect(drop)
 
 
+def _display_field(layer):
+    """A single label field, when the layer's display expression is one column."""
+    if layer is None:
+        return None
+    try:
+        names = QgsExpression(layer.displayExpression() or "").referencedColumns()
+    except Exception:  # noqa: BLE001 - a broken display expression
+        return None
+    names = [name for name in names if layer.fields().lookupField(name) >= 0]
+    if len(names) == 1:
+        return names[0]
+    return None
+
+
+def _lookup_config(setup):
+    """Value-relation config for a value relation or a relation reference.
+
+    A relation reference stores a relation id. The dropdown needs the parent
+    layer, the key field, and a label field.
+    """
+    if setup is None:
+        return None
+    config = setup.config()
+    if setup.type() == "ValueRelation":
+        return config
+    if setup.type() != "RelationReference":
+        return None
+    relation = QgsProject.instance().relationManager().relation(
+        str(config.get("Relation") or ""))
+    if relation is None or not relation.isValid():
+        return None
+    referenced = relation.referencedLayer()
+    pairs = relation.fieldPairs() or {}
+    if referenced is None or not pairs:
+        return None
+    key = next(iter(pairs.values()))
+    return {
+        "Layer": referenced.id(),
+        "Key": key,
+        "Value": _display_field(referenced) or key,
+        "AllowNull": config.get("AllowNull", config.get("AllowNULL", True)),
+        "OrderByValue": True,
+    }
+
+
 def _relation_rows(config):
     """Every key and label for a value-relation setup, fetched once."""
     ident = (str(config.get("Layer")), config.get("Key"), config.get("Value"))
@@ -186,6 +231,7 @@ class _RelationBox(QComboBox):
         self._edit = edit
         self._loaded = False
         self._filling = False
+        self._cleared = False
         self.currentIndexChanged.connect(self._picked)
 
     def show_current(self, key, name):
@@ -228,7 +274,8 @@ class _RelationBox(QComboBox):
         if self._filling:
             return
         key = self.currentData()
-        self._edit.setText("" if _blank(key) else str(key))
+        self._cleared = _blank(key)
+        self._edit.setText("" if self._cleared else str(key))
 
 
 def _place_relation_box(edit, box):
@@ -558,18 +605,18 @@ class AttributesPane(QDockWidget):
                 layer.blockSignals(False)
 
     def _show_relation_names(self, layer, feature):
-        """Show each value relation as its label. The hidden text field keeps the key."""
+        """Show each lookup as its label. The hidden text field keeps the key."""
         if self.form is None or sip.isdeleted(self.form) or self.form_fid is None:
             return
         for index in range(layer.fields().count()):
             setup = layer.editorWidgetSetup(index)
-            if setup.type() != "ValueRelation":
+            config = _lookup_config(setup)
+            if config is None:
                 continue
             field_name = layer.fields().at(index).name()
             edit = self.form.findChild(QLineEdit, field_name)
             if edit is None:
                 continue
-            config = setup.config()
             key = feature[index]
             found = _one_relation(config, config.get("Key") or "", key)
             name = ""
@@ -619,11 +666,17 @@ class AttributesPane(QDockWidget):
         if (form is not None and not sip.isdeleted(form)
                 and self.form_layer is layer and self.form_fid is None
                 and hasattr(form, "setMultiEditFeatureIds")):
+            form.blockSignals(True)
             form.setMultiEditFeatureIds(ids)
+            form.blockSignals(False)
+            self._update_hint()
             return
         form = self._new_form(layer, layer.getFeature(ids[0]))
         form.setMode(QgsAttributeEditorContext.Mode.MultiEditMode)
+        form.blockSignals(True)
         form.setMultiEditFeatureIds(ids)
+        form.blockSignals(False)
+        form.widgetValueChanged.connect(self._value_changed)
         self._set_form(form, layer, None)
 
     def _update_hint(self):
@@ -631,8 +684,12 @@ class AttributesPane(QDockWidget):
         if layer is None:
             return
         if self.form_fid is None:
-            text = tr("Editing all selected features of {}: change a field, "
-                      "then Apply changes.").format(layer.name())
+            text = tr(
+                "Editing all selected features of {}. Changes are applied "
+                "as you go; Save Edits writes them to the data."
+            ).format(layer.name()) if self.auto.isChecked() else tr(
+                "Editing all selected features of {}. Change a field, "
+                "then Apply.").format(layer.name())
         elif layer.isEditable():
             text = tr("Changes are applied as you go; Save Edits writes "
                       "them to the data.") if self.auto.isChecked() else tr(
@@ -657,17 +714,35 @@ class AttributesPane(QDockWidget):
             self._update_hint()
 
     def _value_changed(self, _attribute, _value, changed):
-        if changed:
-            self._form_pending = True
-            if self.auto.isChecked() and self.form_fid is not None:
-                self.save_timer.start()
+        # A layer-wide edit reports the change flag as false. The call is the edit.
+        if not changed and self.form_fid is not None:
+            return
+        self._form_pending = True
+        if self.auto.isChecked():
+            self.save_timer.start()
+
+    def _write_null_lookups(self):
+        """(no selection) is an empty string in the text field. Store a null."""
+        layer, fid = self.form_layer, self.form_fid
+        if layer is None or fid is None or sip.isdeleted(layer):
+            return
+        feature = layer.getFeature(fid)
+        if not feature.isValid():
+            return
+        for name, box in list(self._relation_boxes.items()):
+            if box is None or sip.isdeleted(box) or not box._cleared:
+                continue
+            box._cleared = False
+            index = layer.fields().lookupField(name)
+            if index < 0 or feature.attribute(index) == NULL:
+                continue
+            layer.changeAttributeValue(fid, index, NULL)
 
     def apply(self):
         """Write the form's changes to the layer (edit buffer)."""
         form, layer = self.form, self.form_layer
         if (form is None or layer is None or sip.isdeleted(form)
-                or sip.isdeleted(layer) or self.form_fid is None
-                or not layer.isEditable()):
+                or sip.isdeleted(layer) or not layer.isEditable()):
             return True
         # Embedded QGIS forms can return True without saving when a hard constraint fails.
         blocked = self._form_pending and any(
@@ -677,6 +752,7 @@ class AttributesPane(QDockWidget):
                                  "then Apply, or discard the pending values before switching features."))
             self.discard_button.show()
             return False
+        self._write_null_lookups()
         self.discard_button.hide()
         self._form_pending = False
         self._update_hint()

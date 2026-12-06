@@ -88,8 +88,9 @@ def list_fields(layer, numeric=False):
 def template_symbol(layer):
     """A symbol to build the next renderer from.
 
-    Cloning a class symbol out of a renderer crashes in this QGIS, so a
-    classified layer contributes its color onto a new default symbol.
+    A classified layer contributes its first color onto a new default.
+    The color is read in this call: the category owns the symbol, and the
+    symbol is gone once that category is discarded.
     """
     renderer = layer.renderer() if layer is not None else None
     if isinstance(renderer, QgsSingleSymbolRenderer) and renderer.symbol() is not None:
@@ -125,6 +126,52 @@ def recolor(symbol, color=None, outline=None, size=None):
             layer.setStrokeWidth(size)
         elif hasattr(layer, "setWidth"):
             layer.setWidth(size)
+    return clone
+
+
+def paint_class(renderer, index, color):
+    """A copy of ``renderer`` with class ``index`` in ``color``.
+
+    The class list has to stay alive while its symbol is copied. Dropping
+    the list and then cloning the symbol crashes this QGIS.
+    """
+    if renderer is None or color is None:
+        return renderer
+    clone = renderer.clone()
+    kind = kind_of(clone)
+    if kind == "unique":
+        classes = clone.categories()
+        write = clone.updateCategorySymbol
+    elif kind in ("graduated", "size"):
+        classes = clone.ranges()
+        write = clone.updateRangeSymbol
+    else:
+        return clone
+    if index < 0 or index >= len(classes):
+        return clone
+    symbol = classes[index].symbol()
+    if symbol is None:
+        return clone
+    write(index, recolor(symbol, color=color))
+    return clone
+
+
+def paint_size_color(renderer, color):
+    """A copy of a graduated renderer. Every class takes ``color``; sizes stay.
+
+    The source symbol is left as it is. Replacing it frees symbol layers the
+    classes still use, and closing the project then crashes.
+    shortcut: the next Classify rebuilds from the old source color, upgrade
+    if that color should follow this button.
+    """
+    if not isinstance(renderer, QgsGraduatedSymbolRenderer) or color is None:
+        return renderer
+    clone = renderer.clone()
+    classes = clone.ranges()
+    for index, class_range in enumerate(classes):
+        symbol = class_range.symbol()
+        if symbol is not None:
+            clone.updateRangeSymbol(index, recolor(symbol, color=color))
     return clone
 
 
@@ -232,6 +279,11 @@ def value_counts(layer, field):
         value = feature[field]
         counts[value] = counts.get(value, 0) + 1
     return counts
+
+
+def counts_note():
+    """Why the count column is a dash, or an empty string when counts exist."""
+    return tr("Counts are skipped on layers over {0} features.").format(COUNT_LIMIT)
 
 
 def count_text(counts, value):
@@ -802,6 +854,8 @@ class SymbologyPane(QDockWidget):
             self.table.setHorizontalHeaderLabels(
                 [tr("Symbol"), tr("Value"), tr("Label"), tr("Count")])
             counts = value_counts(layer, renderer.classAttribute())
+            if counts is None:
+                self.hint.setText(counts_note())
             for row, category in enumerate(renderer.categories()):
                 self._add_row_item(row, category.symbol(), _value_text(category.value()),
                                    category.label(), count_text(counts, category.value()))
@@ -887,10 +941,13 @@ class SymbologyPane(QDockWidget):
             layer, field, ramp, template_symbol(layer))
         self._commit(renderer)
         if truncated:
-            self.hint.setText(tr(
+            note = tr(
                 "This field has more than {0} values. The first {0} are "
-                "listed. A number field can use Graduated Colors instead.")
-                .format(MAX_VALUES))
+                "listed. A number field can use Graduated Colors instead."
+            ).format(MAX_VALUES)
+            if layer.featureCount() > COUNT_LIMIT:
+                note = note + " " + counts_note()
+            self.hint.setText(note)
 
     def _classify_graduated(self):
         if self._loading:
@@ -971,12 +1028,7 @@ class SymbologyPane(QDockWidget):
         picked = QColorDialog.getColor(color, self, tr("Color"))
         if not picked.isValid():
             return
-        clone = renderer.clone()
-        painted = recolor(pro_symbol(layer), color=picked)
-        clone.setSourceSymbol(painted.clone())
-        for row in range(len(clone.ranges())):
-            clone.updateRangeSymbol(row, painted.clone())
-        self._commit(clone)
+        self._commit(paint_size_color(renderer, picked))
 
     def _swatch_clicked(self, row, column):
         if self._loading or column != 0:
@@ -986,24 +1038,23 @@ class SymbologyPane(QDockWidget):
         if index is None:
             return
         layer = self._layer()
-        renderer = layer.renderer().clone()
+        renderer = layer.renderer() if layer is not None else None
+        if renderer is None:
+            return
         kind = kind_of(renderer)
         if kind == "unique":
-            symbol = renderer.categories()[index].symbol()
+            classes = renderer.categories()
         elif kind in ("graduated", "size"):
-            symbol = renderer.ranges()[index].symbol()
+            classes = renderer.ranges()
         else:
             return
-        picked = QColorDialog.getColor(symbol.color(), self, tr("Color"))
+        if index < 0 or index >= len(classes) or classes[index].symbol() is None:
+            return
+        picked = QColorDialog.getColor(
+            classes[index].symbol().color(), self, tr("Color"))
         if not picked.isValid():
             return
-        # A class symbol cannot be cloned in this QGIS. Start from the default.
-        edited = recolor(pro_symbol(layer), color=picked)
-        if kind == "unique":
-            renderer.updateCategorySymbol(index, edited)
-        else:
-            renderer.updateRangeSymbol(index, edited)
-        self._commit(renderer)
+        self._commit(paint_class(renderer, index, picked))
 
     def _label_edited(self, item):
         if self._loading:

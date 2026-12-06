@@ -131,6 +131,7 @@ class PopupWindow(QDialog):
         self.table.setRowCount(0)
         if layer is None:
             return
+        feature = complete_feature(layer, feature)
         self.title.setText(f"<b>{_label(layer, feature)}</b> "
                            f"({layer.name()})")
         fields = layer.fields()
@@ -223,6 +224,22 @@ class ExploreTool(QgsMapToolPan):
             self.popup.deleteLater()
         if self.canvas().mapTool() is self:
             self.canvas().unsetMapTool(self)
+
+def complete_feature(layer, feature):
+    """The same feature with every attribute.
+
+    A map click reads the label fields only. The pop-up and a copy of the
+    feature under the cursor need the rest.
+    """
+    if layer is None or feature is None or not feature.isValid():
+        return feature
+    unset = getattr(feature, "isUnsetValue", None)
+    if unset is not None and not any(
+            unset(index) for index in range(layer.fields().count())):
+        return feature
+    loaded = layer.getFeature(feature.id())
+    return loaded if loaded.isValid() else feature
+
 
 def hit_request(layer, rect):
     """Features whose geometry meets ``rect``, plus the label fields only.
