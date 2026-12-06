@@ -239,7 +239,7 @@ class SketchToolbar(QFrame):
         if curve is None or curve.numPoints() < 1:
             self.length.setText("")
             return
-        last = curve.pointN(curve.numPoints() - 1)
+        last = curve.endPoint()
         layer = self.iface.activeLayer()
         origin = QgsPointXY(last.x(), last.y())
         if isinstance(layer, QgsVectorLayer):

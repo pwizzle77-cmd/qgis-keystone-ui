@@ -1267,8 +1267,114 @@ class KeystoneFixesTests(unittest.TestCase):
         self.assertEqual(_sketch_points(Drawing()), 2)
         self.assertIsNone(_sketch_points(object()))
 
+        class Started:
+            """Curve copy is empty, but QGIS has already started the sketch."""
+
+            def captureCurve(self):
+                return None
+
+            def size(self):
+                return 0
+
+            def isCapturing(self):
+                return True
+
+        class Counted:
+            def size(self):
+                return 2
+
+        self.assertEqual(_sketch_points(Started()), 1)
+        self.assertEqual(_sketch_points(Counted()), 2)
+
+    def test_a_right_click_finishes_a_sketch_that_has_started(self):
+        """Create Features keeps the right-click that finishes the sketch.
+
+        That tool can report no vertices while the drawing is on screen.
+        The menu is recorded and never shown.
+        """
+        from qgis.PyQt.QtCore import QEvent, QPointF, Qt
+        from qgis.PyQt.QtGui import QMouseEvent
+        from qgis.gui import QgsMapTool, QgsMapToolCapture, QgsMapToolDigitizeFeature
+        from keystone_under_test.canvas_menu import CanvasMenu
+
+        layer = QgsVectorLayer(
+            'LineString?crs=EPSG:3857&field=name:string', 'Roads', 'memory')
+        self.project.addMapLayer(layer)
+        self.canvas.setDestinationCrs(layer.crs())
+        self.canvas.setExtent(QgsRectangle(0, 0, 100, 100))
+        self.iface.activeLayer.return_value = layer
+        opened = []
+
+        class RecordingMenu(QMenu):
+            def exec(self, *_args, **_kwargs):
+                opened.append(1)
+                return None
+
+        class Tool(QgsMapTool):
+            # A live C++ digitize tool is a plain map tool from Python, and
+            # its capture curve can read as empty after the sketch has started.
+            def __init__(self, canvas, points, capturing):
+                super().__init__(canvas)
+                self._points = points
+                self._capturing = capturing
+
+            def size(self):
+                return self._points
+
+            def captureCurve(self):
+                return None
+
+            def isCapturing(self):
+                return self._capturing
+
+        def right_press():
+            return QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(20, 20),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier)
+
+        hook = CanvasMenu(self.iface)
+        digitize = QgsMapToolDigitizeFeature(
+            self.canvas, None, QgsMapToolCapture.CaptureMode.CaptureLine)
+        try:
+            with patch('keystone_under_test.canvas_menu.QMenu', RecordingMenu):
+                # No vertices, and not capturing. This is the click the menu
+                # was taking while a feature was being drawn.
+                self.assertEqual(digitize.size(), 0)
+                self.assertFalse(digitize.isCapturing())
+                with patch.object(self.canvas, 'mapTool', return_value=digitize):
+                    self.assertIs(self.canvas.mapTool(), digitize)
+                    self.assertFalse(hook.eventFilter(
+                        self.canvas.viewport(), right_press()))
+                digitize.addVertex(QgsPointXY(0, 0))
+                digitize.addVertex(QgsPointXY(10, 0))
+                digitize.startCapturing()
+                with patch.object(self.canvas, 'mapTool', return_value=digitize):
+                    self.assertFalse(hook.eventFilter(
+                        self.canvas.viewport(), right_press()))
+                self.assertEqual(opened, [])
+
+                self.canvas.setMapTool(Tool(self.canvas, 2, True))
+                self.assertFalse(hook.eventFilter(
+                    self.canvas.viewport(), right_press()))
+                self.canvas.setMapTool(Tool(self.canvas, 0, True))
+                self.assertFalse(hook.eventFilter(
+                    self.canvas.viewport(), right_press()))
+                self.assertEqual(opened, [])
+                self.canvas.setMapTool(Tool(self.canvas, 0, False))
+                self.assertTrue(hook.eventFilter(
+                    self.canvas.viewport(), right_press()))
+                self.assertEqual(opened, [1])
+        finally:
+            current = self.canvas.mapTool()
+            if current is not None:
+                self.canvas.unsetMapTool(current)
+            hook.stop()
+
     def test_segment_length_uses_the_last_sketch_vertex(self):
-        from qgis.core import QgsPoint
+        from qgis.core import QgsCompoundCurve
         from qgis.gui import QgsMapTool
         from unittest.mock import patch
         from keystone_under_test import sketch_toolbar as sketch
@@ -1276,25 +1382,20 @@ class KeystoneFixesTests(unittest.TestCase):
         layer = self.layer()
         self.canvas.setDestinationCrs(layer.crs())
         self.iface.activeLayer.return_value = layer
-
-        class Curve:
-            def numPoints(self):
-                return 1
-
-            def pointN(self, _index):
-                return QgsPoint(0, 0)
+        # The live sketch is a compound curve. It has no pointN.
+        curve = QgsCompoundCurve()
+        self.assertTrue(curve.fromWkt('CompoundCurve ((0 0, 50 0))'))
 
         class Tool(QgsMapTool):
             def captureCurve(self):
-                return Curve()
+                return curve
 
         bar = sketch.SketchToolbar(self.iface)
         try:
             self.canvas.setMapTool(Tool(self.canvas))
             with patch.object(sketch, 'tool_mode', return_value=sketch.CAPTURE):
                 bar._on_xy(QgsPointXY(100, 0))
-            self.assertTrue(bar.length.text().endswith('m'))
-            self.assertNotEqual(bar.length.text(), '')
+            self.assertEqual(bar.length.text(), '50.0 m')
         finally:
             bar.stop()
 

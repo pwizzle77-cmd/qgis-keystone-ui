@@ -1,10 +1,8 @@
 """Right-click menu on the map canvas.
 
 QGIS shows that menu for pan, zoom and select, and emits
-``contextMenuAboutToShow`` before it opens. A digitizing tool eats the
-right-click and never emits it. While that tool's sketch has no vertices,
-a right-click opens this menu. A right-click with vertices drawn still
-finishes the sketch.
+``contextMenuAboutToShow`` before it opens. A digitizing tool keeps the
+right-click, which finishes or cancels its sketch.
 
 Feature actions are only added for the active vector layer when it has a
 geometry (no-geometry tables are left out). The feature under the cursor is
@@ -35,20 +33,63 @@ _SRID = re.compile(r"^SRID\s*=\s*(\d+)\s*;(.*)$", re.IGNORECASE | re.DOTALL)
 
 
 def _sketch_points(tool):
-    """How many vertices the capture tool has, or None when it is not one."""
+    """Vertices already drawn, or None when ``tool`` is not a capture tool.
+
+    None leaves the right-click to QGIS. 0 is an empty sketch, so the map
+    menu may take the click. A sketch that has started counts as at least
+    one vertex: the click has to reach QGIS, which finishes the feature.
+    ``size()`` is the count QGIS itself finishes on. The capture curve can
+    read as empty from Python while that count is not.
+    """
+    if tool is None:
+        return None
+    try:
+        if sip.isdeleted(tool):
+            return None
+    except Exception:  # noqa: BLE001 - a test double is not a SIP object
+        pass
+    size = getattr(tool, "size", None)
     getter = getattr(tool, "captureCurve", None)
-    if not callable(getter):
+    if not callable(size) and not callable(getter):
         return None
+    count = None
+    if callable(size):
+        try:
+            count = int(size())
+        except Exception:  # noqa: BLE001
+            count = None
+    if count is None and callable(getter):
+        try:
+            curve = getter()
+            count = 0 if curve is None else int(curve.numPoints())
+        except Exception:  # noqa: BLE001
+            return None
+    started = getattr(tool, "isCapturing", None)
+    if callable(started):
+        try:
+            if started() and (count is None or count < 1):
+                return 1
+        except Exception:  # noqa: BLE001
+            return None
+    return count
+
+
+def _capture_tool(tool):
+    """True for QGIS's own sketch tool.
+
+    Python often sees that C++ tool as a plain map tool, and the vertex
+    count can stay 0 while the sketch is on screen. A right-click on it
+    has to reach QGIS, which finishes the feature.
+    """
     try:
-        curve = getter()
-    except Exception:  # noqa: BLE001
-        return None
-    if curve is None:
-        return 0
-    try:
-        return int(curve.numPoints())
-    except Exception:  # noqa: BLE001
-        return 0
+        meta = tool.metaObject()
+    except (AttributeError, RuntimeError):
+        return False
+    while meta is not None:
+        if meta.className() == "QgsMapToolCapture":
+            return True
+        meta = meta.superClass()
+    return False
 
 
 def has_geometry(layer):
@@ -358,16 +399,17 @@ class CanvasMenu(QObject):
         self.deleteLater()
 
     def eventFilter(self, watched, event):  # noqa: N802 (Qt API name)
-        """Right-click while a sketch has no vertices opens this menu.
+        """Right-click opens this menu, except on a sketch tool.
 
-        A right-click with vertices already drawn still finishes the sketch.
+        That tool finishes the feature on the same click.
         """
         if watched is not self.canvas.viewport():
             return False
         if event.type() != QEvent.Type.MouseButtonPress \
                 or event.button() != Qt.MouseButton.RightButton:
             return False
-        if _sketch_points(self.canvas.mapTool()) not in (0,):
+        tool = self.canvas.mapTool()
+        if _capture_tool(tool) or _sketch_points(tool) not in (0,):
             return False
         menu = QMenu(self.canvas)
         pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
