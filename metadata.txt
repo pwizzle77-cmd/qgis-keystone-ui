@@ -4,13 +4,14 @@ qgisMinimumVersion=3.40
 qgisMaximumVersion=4.99
 description=Every tool where you expect it: turns QGIS into an organized, ribbon-based workspace with labelled tabs, contextual layer tabs, one-click map sheets, a Locate search box, an Attributes pane and room to work. Switch it off and QGIS is exactly as it was.
 about=Keystone is a standalone skin and ribbon workspace for QGIS. Native tools are organized into Map, Insert, Layout, Analysis, View, Edit, Imagery, Share and Help tabs, with contextual layer tabs, layout galleries, Locate, Attributes, Create and Modify panes. Customize Ribbon creates your own named tabs from installed plugin or QGIS toolbars; unassigned plugin tools stay on Add-ins. No parcel or addressing plugin is required or configured by Keystone. Collapse the ribbon with Ctrl+F1 or use Maximize Map for more room. Switching it off restores the previous QGIS interface. Based on ArcSkin by EnviroSolutions (GPL-2.0-or-later); use only one skin at a time. Independent of Esri.
-version=0.8.10
+version=0.8.11
 author=Charles
 email=pwizzle77@gmail.com
 homepage=https://github.com/pwizzle77-cmd/qgis-keystone-ui
 repository=https://github.com/pwizzle77-cmd/qgis-keystone-ui
 tracker=https://github.com/pwizzle77-cmd/qgis-keystone-ui/issues
 changelog=
+    0.8.11 - Right-click finishes a drawing again, and F2 does the same. The sketch toolbar measures the segment from the last vertex.
     0.8.10 - Explore and a copy of the feature under the cursor show every attribute. Editing all selected features in Attributes now saves, and Auto Apply covers that row. Street search lists 25 names and every segment of each, and says when more names match. A class color keeps the hatch, outline, and size. Clearing a lookup stores null. Same as last leaves GlobalID, GUID, and UUID empty. A relation reference uses the same dropdown as a value relation. Locate says which searches cover the whole project and which stay in the current map.
     0.8.9 - Symbology pane for Single Symbol, Unique Values, and Graduated styles, opened from Appearance, View, or a layer's Symbology menu. Stop Editing works from the map menu. The ribbon follows the QGIS language. Create Features lists the symbol classes and fills that field when it is empty. The sketch toolbar shows snapping and the segment length, and a right-click on an empty sketch opens the map menu. Locate can search the whole current map and keeps the last few searches.
     0.8.8 - Selecting a feature and opening its attributes is much faster. A click reads the label fields only, and on QGIS 4 selecting no longer errors (that QGIS has no per-layer Selectable flag). The Attributes pane lists checked layers only, keeps the form when you move to the next feature, and shows the current record name at once; the full record list loads when you open the dropdown. Locate skips geometry, matches a whole parcel number before part of one, and selects the feature it opens.
