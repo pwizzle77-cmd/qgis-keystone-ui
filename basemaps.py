@@ -9,7 +9,8 @@ import json
 import re
 
 from qgis.core import (
-    QgsBlockingNetworkRequest, QgsProject, QgsRasterLayer, QgsVectorTileLayer,
+    QgsBlockingNetworkRequest, QgsCoordinateTransform, QgsCsException,
+    QgsProject, QgsRasterLayer, QgsVectorTileLayer,
 )
 from qgis.PyQt.QtCore import QSize, Qt, QUrl
 from qgis.PyQt.QtNetwork import QNetworkRequest
@@ -102,6 +103,35 @@ def _fix_filter(style):
     return style
 
 
+def _keep_view_extent(iface, layer):
+    """Use the map already on screen as this layer's extent.
+
+    The service extent is the whole world. Zooming to that in a local
+    projected CRS makes QGIS draw every other layer across hundreds of
+    millions of map units, and the window locks.
+    shortcut: reopening a saved project restores the worldwide extent
+    from the service; clamp again on project read if that zoom locks QGIS.
+    """
+    canvas = iface.mapCanvas()
+    if canvas is None:
+        return
+    view = canvas.extent()
+    if view.isEmpty():
+        return
+    source = canvas.mapSettings().destinationCrs()
+    target = layer.crs()
+    if not source.isValid() or not target.isValid():
+        return
+    if source != target:
+        try:
+            view = QgsCoordinateTransform(
+                source, target, QgsProject.instance()).transformBoundingBox(view)
+        except QgsCsException:
+            return
+    if not view.isEmpty():
+        layer.setExtent(view)
+
+
 def set_basemap(iface, name, uri, attribution):
     """Replace the current basemap with ``uri`` (``None`` only removes)."""
     project = QgsProject.instance()
@@ -120,6 +150,7 @@ def set_basemap(iface, name, uri, attribution):
         )
         return
     layer.setCustomProperty(MARKER, True)
+    _keep_view_extent(iface, layer)
     metadata = layer.metadata()
     metadata.setRights([attribution])
     layer.setMetadata(metadata)

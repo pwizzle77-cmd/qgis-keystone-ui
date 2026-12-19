@@ -105,12 +105,19 @@ class ToolboxDelegate(QStyledItemDelegate):
         option.icon = pro_icon("toolbox" if has_children else "tool")
 
 
-def _search_row(changes, dock, placeholder, on_text, filters=()):
-    """Search box (with a filter drop-down) above the dock's toolbar."""
+def _search_row(changes, dock, placeholder, on_text, filters=(), menus=(),
+                tools=(), floating=(), restore=None):
+    """Search box (map themes, legend filters, expand) above the toolbar."""
     row = QWidget(objectName="ArcSkinPaneSearch")
     layout = QHBoxLayout(row)
     layout.setContentsMargins(4, 4, 4, 2)
     layout.setSpacing(2)
+    for icon, tip, menu in menus:
+        button = QToolButton(autoRaise=True, toolTip=tip)
+        button.setIcon(pro_icon(icon))
+        button.setMenu(menu)
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        layout.addWidget(button)
     if filters:
         button = QToolButton(autoRaise=True, toolTip=tr("Filter"))
         button.setIcon(pro_icon("filter"))
@@ -121,31 +128,75 @@ def _search_row(changes, dock, placeholder, on_text, filters=()):
         button.setMenu(menu)
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         layout.addWidget(button)
+    for widget in floating:
+        layout.addWidget(widget)
+    for icon, action in tools:
+        button = QToolButton(autoRaise=True, toolTip=action.toolTip())
+        button.setIcon(pro_icon(icon))
+        button.clicked.connect(action.trigger)
+        layout.addWidget(button)
     search = QLineEdit(placeholderText=placeholder, clearButtonEnabled=True)
     search.addAction(pro_icon("search"),
                      QLineEdit.ActionPosition.LeadingPosition)
     search.textChanged.connect(on_text)
     layout.addWidget(search)
     dock.widget().layout().insertWidget(0, row)
-    changes.add(lambda: (row.hide(), row.deleteLater()))
+
+    def undo():
+        if restore:
+            restore()
+        row.hide()
+        row.deleteLater()
+
+    changes.add(undo)
 
 
 def _dress_contents(changes, iface, dock):
-    """Contents pane: search row with the legend filters, List By views,
-    Pro legend and context menu icons, regular fonts, no toolbar."""
+    """Contents pane: search row with map themes and the legend filters,
+    List By views, Pro legend and context menu icons, regular fonts,
+    no toolbar."""
     bar = dock.findChild(QToolBar)
-    filters = []
+    filters, menus, tools, floating = [], [], [], []
+    moved = []
     for action, icon in zip(bar.actions() if bar else [], CONTENTS_ICONS):
         widget = bar.widgetForAction(action)
         target = widget if isinstance(widget, QToolButton) else action
         changes.set(target, "icon", pro_icon(icon))
-        if icon.startswith("filter") and widget and widget.menu():
+        menu = widget.menu() if isinstance(widget, QToolButton) else None
+        if icon == "visibility" and menu:
+            # Themes are filled in when the menu opens, so keep that menu.
+            menus.append((icon, widget.toolTip() or action.toolTip(), menu))
+        elif icon == "filter_expression" and isinstance(widget, QToolButton):
+            # The toggle and its Edit / Clear menu are this button.
+            floating.append(widget)
+            following = bar.actions()
+            after = following[following.index(action) + 1:]
+            moved.append((widget, action, after[0] if after else None))
+            bar.removeAction(action)
+        elif icon.startswith("filter") and menu:
             # Legend filters move to the drop-down next to the search box.
-            filters.append(widget.menu().actions())
+            filters.append(menu.actions())
             changes.set(action, "visible", False)
+        elif icon in ("expand_all", "collapse_all"):
+            tools.append((icon, action))
     proxy = iface.layerTreeView().proxyModel()
+
+    def restore_buttons():
+        if bar is None or sip.isdeleted(bar):
+            return
+        for widget, action, before in moved:
+            if sip.isdeleted(widget) or sip.isdeleted(action):
+                continue
+            widget.setParent(None)
+            if hasattr(action, "setDefaultWidget"):
+                action.setDefaultWidget(widget)
+            if before is not None and not sip.isdeleted(before):
+                bar.insertAction(before, action)
+            else:
+                bar.addAction(action)
+
     _search_row(changes, dock, tr("Search layers"), proxy.setFilterText,
-                filters)
+                filters, menus, tools, floating, restore_buttons)
     layout = dock.widget().layout()
     views = ContentsViews(iface, iface.layerTreeView(), layout)
     layout.insertWidget(1, views)  # under the search row, as in Pro
@@ -153,8 +204,8 @@ def _dress_contents(changes, iface, dock):
     changes.add(views.remove)
     LayerMenuIcons(iface.layerTreeView(), changes)
     RasterLegend(iface.layerTreeView(), changes)
-    # Pro has no toolbar here: these tools are on the ribbon and the
-    # context menu (the legend filters moved next to the search box).
+    # Pro has no toolbar here. Map themes, legend filters, the expression
+    # filter and expand / collapse sit next to the search box.
     if bar:
         changes.set(bar, "visible", False)
     changes.add(lambda: proxy.setFilterText(""))

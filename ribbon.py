@@ -28,8 +28,8 @@ from qgis.PyQt.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer
 from qgis.PyQt.QtGui import QAction, QColor, QKeySequence, QPainter
 from qgis.PyQt.QtWidgets import (
     QApplication, QDockWidget, QFrame, QHBoxLayout, QLabel, QMenu,
-    QScrollArea, QStackedWidget, QTabBar, QTabWidget, QToolBar, QToolButton,
-    QVBoxLayout, QWidget, QWidgetAction,
+    QScrollArea, QStackedWidget, QTabBar, QTabWidget, QToolBar,
+    QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from .basemaps import gallery_menu
@@ -116,6 +116,7 @@ RIBBON = [
             ("mActionStatisticalSummary", "S", "statistics",
              tr("Statistics")),
             ("mActionMapTips", "S", "map_tips", tr("Map Tips")),
+            ("fn:gps", "S", "coordinates", tr("GPS")),
             ("mActionDraw", "S", "refresh", tr("Refresh")),
         ]),
         (tr("Labeling"), [
@@ -142,6 +143,7 @@ RIBBON = [
         ]),
         (tr("Map Elements"), [
             ("menu:mMenuDecorations", "L", "decorations", tr("Decorations")),
+            ("fn:annotations", "L", "labeling", tr("Annotations")),
             ("mActionShowBookmarks mActionNewBookmark", "S", "new_bookmark",
              tr("Bookmark")),
         ]),
@@ -251,6 +253,7 @@ RIBBON = [
             ("SelfSnappingAction", "S", "self_snapping", tr("Self-snapping")),
             ("menu:AvoidIntersectionsModeButton", "S", "avoid_overlap",
              tr("Overlap")),
+            ("fn:snapping_options", "S", "snapping", tr("Options")),
         ]),
         (tr("Features"), [
             ("fn:create_features mActionAddFeature "
@@ -287,6 +290,9 @@ RIBBON = [
              tr("Trim/Extend")),
             ("mActionOffsetCurve", "S", "offset", tr("Offset")),
             ("mActionReverseLine", "S", "reverse_line", tr("Reverse")),
+            ("mActionRotatePointSymbols", "S", None, tr("Rotate Symbols")),
+            ("mActionOffsetPointSymbol", "S", None, tr("Offset Symbol")),
+            ("fn:mesh", "S", "mesh", tr("Mesh")),
         ]),
         (tr("Modify"), [
             ("mActionAddPart", "S", "add_part", tr("Add Part")),
@@ -320,6 +326,13 @@ RIBBON = [
              tr("Raster\nCalculator")),
             ("mActionShowAlignRasterTool", "S", "layer_order",
              tr("Align Rasters")),
+            ("mActionFullHistogramStretch mActionLocalHistogramStretch "
+             "mActionFullCumulativeCutStretch "
+             "mActionLocalCumulativeCutStretch", "L", None, tr("Stretch")),
+            ("mActionIncreaseBrightness mActionDecreaseBrightness "
+             "mActionIncreaseContrast mActionDecreaseContrast "
+             "mActionIncreaseGamma mActionDecreaseGamma", "S", None,
+             tr("Brightness")),
             ("menu:mRasterMenu", "S", "raster_tools", tr("Raster Tools")),
         ]),
     ]),
@@ -390,6 +403,9 @@ FEATURE_LAYER = [
             ("mActionShowHideLabels", "S", "visibility", tr("Show/Hide")),
             ("mActionChangeLabelProperties", "S", "multi_edit",
              tr("Properties")),
+            ("mActionPinLabels", "S", None, tr("Pin")),
+            ("mActionShowPinnedLabels", "S", None, tr("Pinned")),
+            ("mActionShowUnplacedLabels", "S", None, tr("Unplaced")),
         ]),
     ]),
     (tr("Data"), [
@@ -538,12 +554,120 @@ def _install_qat_menu(button, action, refresh):
 # --------------------------------------------------------------------------
 # Lookups
 # --------------------------------------------------------------------------
+# Label map tools. QGIS keeps them in an exclusive group, so the checked
+# one cannot be turned off until another tool in that group is chosen.
+# Explore is not in the group.
+LABEL_TOOLS = ("mActionMoveLabel", "mActionRotateLabel",
+               "mActionShowHideLabels", "mActionChangeLabelProperties")
+
+
+def release_checked(action):
+    """Uncheck ``action`` even when its exclusive group would hold it down."""
+    group = action.actionGroup()
+    exclusive = group is not None and group.isExclusive()
+    if exclusive:
+        group.setExclusive(False)
+    action.setChecked(False)
+    if exclusive:
+        group.setExclusive(True)
+
+
+def clear_label_tools(win, tool):
+    """Turn off map tools that are not the tool now in use.
+
+    Those tools share one exclusive group, and Explore is outside it, so
+    the previous tool stays drawn as on until another one in the group
+    is chosen.
+    """
+    current = None
+    if tool is not None:
+        getter = getattr(tool, "action", None)
+        current = getter() if callable(getter) else None
+    group = current.actionGroup() if current is not None else None
+    if group is None:
+        for name in LABEL_TOOLS:
+            found = find_action(win, name)
+            if found is not None and found.actionGroup() is not None:
+                group = found.actionGroup()
+                break
+    if group is None:
+        return
+    for action in group.actions():
+        if action is not current and action.isChecked():
+            release_checked(action)
+
+
 def find_action(win, name):
     """QGIS action by object name; ``dock:<name>`` is a dock's toggle."""
     if name.startswith("dock:"):
         dock = win.findChild(QDockWidget, name[5:])
         return dock.toggleViewAction() if dock else None
     return win.findChild(QAction, name)
+
+
+def fill_annotation_menu(menu, bar):
+    """Copy a toolbar into ``menu``.
+
+    Create tools are added to that toolbar as QGIS starts, and again when
+    a plugin registers one, so the menu is rebuilt each time it opens.
+    A tool button's own action is included when it is not already in the
+    button's menu (mesh edit keeps digitize off that menu).
+    """
+    menu.clear()
+    if bar is None:
+        return
+    for action in bar.actions():
+        widget = bar.widgetForAction(action)
+        if isinstance(widget, QToolButton):
+            owned = list(widget.menu().actions()) if widget.menu() else []
+            if not owned:
+                owned = [item for item in widget.actions()
+                         if item.text() and not item.isSeparator()]
+            default = widget.defaultAction()
+            if (default is not None and default.text()
+                    and default not in owned):
+                owned.insert(0, default)
+            if not owned:
+                continue
+            if len(owned) == 1:
+                menu.addAction(owned[0])
+            else:
+                title = (action.text() or widget.toolTip() or widget.text()
+                         or owned[0].text())
+                sub = menu.addMenu(widget.icon(), title or tr("Tools"))
+                sub.addActions(owned)
+        elif action.isSeparator():
+            if menu.actions() and not menu.actions()[-1].isSeparator():
+                menu.addSeparator()
+        elif action.text():
+            menu.addAction(action)
+
+
+def live_toolbar_menu(win, parent, bar_name):
+    """Drop-down rebuilt from a hidden toolbar each time it opens."""
+    menu = QMenu(parent)
+
+    def fill():
+        fill_annotation_menu(menu, win.findChild(QToolBar, bar_name))
+
+    menu.aboutToShow.connect(fill)
+    return menu
+
+
+def annotation_menu(win, parent):
+    """Drop-down of the hidden Annotations toolbar."""
+    return live_toolbar_menu(win, parent, "mAnnotationsToolBar")
+
+
+def open_snapping_dialog(win):
+    """Open QGIS's snapping settings.
+
+    The toolbar's mSnappingWidget is an empty shell: its controls are toolbar
+    actions, so a dialog built from that widget is blank.
+    """
+    action = find_action(win, "mActionSnappingOptions")
+    if action is not None:
+        action.trigger()
 
 
 def find_menu(win, name):
@@ -873,8 +997,7 @@ class Ribbon(QObject):
                 tr("Joins"), lambda: layer_page("mOptsPage_Joins"),
                 "merge_attributes"),
             "layer_relations": self._command(
-                tr("Relations"),
-                lambda: self._trigger("mActionProjectProperties"), "merge"),
+                tr("Relations"), self._show_relations, "merge"),
             "layer_histogram": self._command(
                 tr("Histogram"), lambda: layer_page("mOptsPage_Histogram"),
                 "histogram"),
@@ -916,6 +1039,9 @@ class Ribbon(QObject):
             "dark_mode": self._command(
                 tr("Dark Mode: a dark colour theme for the workspace"),
                 self._set_dark_mode, "dark_mode", checkable=True),
+            "snapping_options": self._command(
+                tr("Snapping options: tolerance and per-layer snapping"),
+                self._show_snapping, "snapping"),
         }
         cmds["explore"].setCheckable(True)
         cmds["dock_tables"].blockSignals(True)
@@ -1084,6 +1210,9 @@ class Ribbon(QObject):
         except TypeError:  # older signature without the page
             self.iface.showLayerProperties(layer)
 
+    def _show_relations(self):
+        self.iface.showProjectPropertiesDialog("mTabRelations")
+
     def _show_attributes(self):
         pane = self.win.findChild(QDockWidget, "WorkspaceAttributes")
         if pane is not None:
@@ -1100,6 +1229,45 @@ class Ribbon(QObject):
             pane.raise_()
             if hasattr(pane, "refresh"):
                 pane.refresh()
+
+    def _clear_label_tools(self, tool):
+        clear_label_tools(self.win, tool)
+
+    def _label_tools_toggle_off(self, button, actions):
+        """A second click on the active label tool returns to Explore.
+
+        The face click is noted on press. A tool that lives in the
+        button's menu (Map > Move > Rotate) is noted when that menu opens,
+        because the press does not fire for a menu item.
+        """
+        def current():
+            tool = self.iface.mapCanvas().mapTool()
+            getter = getattr(tool, "action", None) if tool is not None else None
+            return getter() if callable(getter) else None
+
+        def note_face():
+            action = current()
+            self._label_press = action if action is actions[0] else None
+
+        def note_menu():
+            action = current()
+            self._label_press = action if action in actions else None
+
+        if button.defaultAction() is actions[0]:
+            button.pressed.connect(note_face)
+        menu = button.menu()
+        if menu is not None:
+            menu.aboutToShow.connect(note_menu)
+        for action in actions:
+            def leave(*_, action=action):
+                repeat = getattr(self, "_label_press", None) is action
+                self._label_press = None
+                if repeat:
+                    self._explore()
+
+            action.triggered.connect(leave)
+            self.changes.add(lambda a=action, fn=leave: (
+                sip.isdeleted(a) or a.triggered.disconnect(fn)))
 
     def _explore(self):
         canvas = self.iface.mapCanvas()
@@ -1120,6 +1288,9 @@ class Ribbon(QObject):
         plugin = qgis_utils.plugins.get("keystone")
         if plugin is not None:
             plugin.set_theme("pro_dark" if on else "pro_light")
+
+    def _show_snapping(self):
+        open_snapping_dialog(self.win)
 
     def _show_symbology(self):
         pane = self.win.findChild(QDockWidget, "WorkspaceSymbology")
@@ -1225,6 +1396,19 @@ class Ribbon(QObject):
             return widget
         button = QToolButton(autoRaise=True)
         win = self.win
+        if names in ("fn:annotations", "fn:gps", "fn:mesh"):
+            bars = {
+                "fn:annotations": ("mAnnotationsToolBar", tr("Annotations")),
+                "fn:gps": ("mGpsToolBar", tr("GPS")),
+                "fn:mesh": ("mMeshToolBar", tr("Mesh editing")),
+            }
+            bar_name, tip = bars[names]
+            button.setText(caption)
+            button.setIcon(pro_icon(icon))
+            button.setToolTip(tip)
+            button.setMenu(live_toolbar_menu(win, button, bar_name))
+            button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            return _style(button, large)
         if names in ("gallery:basemaps", "panes:reset", "layouts:new",
                      "layouts:open", "layouts:export"):
             button.setText(caption)
@@ -1275,6 +1459,10 @@ class Ribbon(QObject):
             button.setPopupMode(
                 QToolButton.ToolButtonPopupMode.MenuButtonPopup if actions
                 else QToolButton.ToolButtonPopupMode.InstantPopup)
+        watched = [action for action in actions
+                   if action.objectName() in LABEL_TOOLS]
+        if watched:
+            self._label_tools_toggle_off(button, watched)
         return _style(button, large)
 
     def groups(self, spec):
@@ -1549,6 +1737,10 @@ class Ribbon(QObject):
         tabs.tabBarClicked.connect(self._tab_clicked)
         watcher = CanvasWatcher(self, self.iface.mapCanvas())
         self.changes.add(watcher.stop)
+        canvas = self.iface.mapCanvas()
+        canvas.mapToolSet.connect(self._clear_label_tools)
+        self.changes.add(lambda: canvas.mapToolSet.disconnect(
+            self._clear_label_tools))
         if QgsSettings().value(COLLAPSED_KEY, False, type=bool):
             self.set_collapsed(True, remember=False)
         self.changes.add(lambda: self.set_map_maximized(False)

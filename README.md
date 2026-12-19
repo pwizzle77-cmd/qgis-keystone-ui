@@ -52,13 +52,13 @@ If you come from ArcGIS Pro, it will feel familiar.
 | Tab | Groups |
 | --- | --- |
 | **Project** (blue) | New, Open, Save, recent projects, properties, options, and the full QGIS menu bar |
-| **Map** | Clipboard · Navigate · Layer (Basemap, Add Data) · Selection · Inquiry · Labeling |
+| **Map** | Clipboard · Navigate · Layer (Basemap, Add Data) · Selection · Inquiry (Locate, GPS) · Labeling |
 | **Insert** | Project (New Map, New Layout, Import Layout) · Layer Templates · Map Elements · Styles |
 | **Layout** | Page Layout (New, Open, Import, Manager) · Map View · Export |
 | **Analysis** | Geoprocessing (Tools, ModelBuilder, History, Python) · Vector, Raster, Database, Web and Mesh tools |
 | **View** | Windows (Reset Panes and every pane) · Workspace (Maximize Map, Collapse Ribbon, Map Only, Full Screen, Dark Mode) · 3D, Overview, Time |
-| **Edit** | Clipboard · Manage Edits · Snapping · Features · Tools (Advanced Digitizing, Move … Reverse) · Modify · Shapes |
-| **Imagery** | Add raster · Georeference, Raster Calculator, Align Rasters |
+| **Edit** | Clipboard · Manage Edits · Snapping · Features · Tools (Advanced Digitizing, Move … Reverse, Rotate Symbols, Offset Symbol, Mesh) · Modify · Shapes |
+| **Imagery** | Add raster · Georeference, Raster Calculator, Align Rasters, Stretch, Brightness |
 | **Share** | Export layouts and maps (PDF, image, DXF), Package Layers · Print |
 | **Help** | Help · Plugins, Options, Customization |
 | **Add-ins** | Installed plugin toolbars, grouped by their toolbar titles |
@@ -135,8 +135,8 @@ Select a layer in Contents and Pro's contextual tabs appear at the end of the ri
 coloured band:
 
 - **Feature Layer** (green): Appearance (Symbology, Visibility Range, Diagrams, Masking), Labeling
-  (label on/off, label settings, move/rotate/show-hide labels), Data (Attribute Table, Calculate
-  Field, Fields, Form, Definition Query, Joins, Relates, Export Features)
+  (label on/off, label settings, move/rotate/show-hide labels, Pin, Pinned, Unplaced), Data
+  (Attribute Table, Calculate Field, Fields, Form, Definition Query, Joins, Relates, Export Features)
 - **Raster Layer** (purple): Appearance, Data (Histogram, Export Raster)
 - **Standalone Table** (orange): Data
 
@@ -147,7 +147,10 @@ As in Pro, these tabs change the layer right from the ribbon, without opening La
   what's under it (Shift+drag swipes up and down; Esc or another tool ends it).
 - **Labeling**: the label **Field** (or an expression), **font, size, bold and colour**, and
   **Placement** (choices for points, lines or polygons). Changing any of them turns the labels on.
-  Rule-based labels are left alone; edit those in Label Settings.
+  Rule-based labels are left alone; edit those in Label Settings. **Pin**, **Pinned**, and
+  **Unplaced** are the QGIS label tools. Click **Move**, **Rotate**, **Show/Hide**, or
+  **Properties** again to leave that tool and return to Explore.
+- **Relates** opens Project Properties on the Relations page.
 
 ![Feature Layer > Appearance](docs/images/contextual-feature-layer.png)
 
@@ -209,7 +212,9 @@ layer and choose **Symbology**. The pane follows the active vector layer.
   every field.
 - While a construction tool is active, a **sketch toolbar** floats at the bottom of the map: Line,
   Arc, Bézier, Freehand, Trace, Snapping, Advanced Digitizing (constraints), Undo vertex, **Finish
-  (F2)** and Cancel. With the Vertex tool (Pro's Edit Vertices) it shows Snapping, Advanced
+  (F2)** and Cancel. The snapping chip sets vertex, edge, and tolerance, and leaves map units and
+  per-layer snapping alone unless you change **Snap to**. **Edit › Snapping › Options** opens
+  QGIS's Project Snapping Settings. With the Vertex tool (Pro's Edit Vertices) it shows Snapping, Advanced
   Digitizing, Vertex Editor, Delete vertex, Undo, Finish (F2) and Cancel.
 - **Selection chip**: click with the Select tool and the top-most feature is selected, on any
   selectable layer (not just the active one). Where several features overlap, a small chip with the
@@ -269,6 +274,16 @@ With *View › Docking › Tables Below Map* on (the default), attribute tables 
 map as tabs**, newest in front, instead of as separate windows. A table's own Dock/Undock button still
 floats it out.
 
+## Contents
+
+The row above the layer list has **Manage Map Themes** (Add Theme, Replace Theme, and the rest of
+QGIS's themes menu), the legend filter, the expression filter, and **Expand All** / **Collapse All**.
+The Layers toolbar stays hidden. Turning Keystone off puts those controls back on it.
+
+*Insert › Map Elements › Annotations* lists the annotation tools. *Map › Inquiry › GPS* lists the
+GPS toolbar. *Edit › Tools › Mesh* lists mesh editing. *Imagery › Tools* has **Stretch** and
+**Brightness**.
+
 ## Panes and docking
 
 - Every pane gets a Pro-style title bar with **▾** (pane menu), **Float/Dock** and **Close**.
@@ -291,7 +306,10 @@ Your own `.qpt` layout templates appear under **My Templates**; any template can
 **Open Layout** lists the project's layouts, and **Export Layout** writes one or all of them to PDF.
 Batch exports give colliding filenames unique numbered suffixes, including names that differ only
 in case. Existing PDFs require confirmation before replacement; declining cancels the batch.
-If a replacement basemap cannot load, the current basemap stays on the map.
+If a replacement basemap cannot load, the current basemap stays on the map. A basemap's own
+extent is the current map, not the whole world, so **Zoom to Layer** on it does not send a
+local projected project to the planet. The tiles still draw wherever you pan. Saving and
+reopening the project restores the worldwide extent from the tile service.
 
 ![New Layout gallery](docs/images/new-layout-gallery.png)
 
@@ -331,6 +349,8 @@ picked in *Settings › Options › Digitizing* stay; switching the workspace of
 - **View › Maximize Map** hides every docked pane; click again to bring them back.
 - **View › Reset Panes** for Mapping, Editing or Geoprocessing, as in Pro.
 - The Quick Access row has New, Open, Save, **Save All**, Undo, Redo, **Toggle Editing** and **Save Edits**.
+- The strip under the map has the scale, rotation, magnifier, snapping, a reference grid,
+  editing constraints, coordinates you can type, the coordinate system, and background tasks.
 - **Save All** (**Ctrl+Alt+S**) saves the edits of every layer you're editing (they stay in edit mode) and then the project, in one click. It's greyed out until there's something to save: unsaved layer edits or project changes. It's also on *Edit › Manage Edits* and in the *Project* menu.
 
 ![Collapsed ribbon](docs/images/collapsed-ribbon.png)

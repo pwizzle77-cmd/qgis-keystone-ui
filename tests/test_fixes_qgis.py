@@ -18,12 +18,13 @@ from qgis.core import QgsApplication, QgsCoordinateReferenceSystem, QgsEditorWid
 from qgis.core import QgsProject, QgsRectangle, QgsVectorLayer
 from qgis.gui import QgsGui, QgsMapCanvas, QgsMessageBar
 from qgis.PyQt import sip
-from qgis.PyQt.QtGui import QAction
+from qgis.PyQt.QtGui import QAction, QFont
 from qgis.PyQt.QtWidgets import (
-    QLineEdit, QMainWindow, QMenu, QToolBar, QWidget,
+    QDockWidget, QLineEdit, QMainWindow, QMenu, QToolBar, QToolButton,
+    QVBoxLayout, QWidget,
 )
 from qgis.PyQt.QtTest import QTest
-from keystone_under_test import attributes_pane as A, basemaps as B, coords, layouts as L, locate, modify_features, ribbon
+from keystone_under_test import attributes_pane as A, basemaps as B, coords, layouts as L, locate, modify_features, panes, ribbon
 from keystone_under_test.util import Changes
 
 
@@ -345,6 +346,18 @@ class KeystoneFixesTests(unittest.TestCase):
         with patch.object(B, 'QgsRasterLayer', return_value=SimpleNamespace(isValid=lambda: False)):
             B.set_basemap(self.iface, 'Unavailable', 'invalid', '')
         self.assertIs(self.project.mapLayer(old_id), old)
+
+    def test_basemap_extent_stays_on_the_current_map(self):
+        self.project.setCrs(QgsCoordinateReferenceSystem('EPSG:2238'))
+        self.canvas.setDestinationCrs(self.project.crs())
+        self.canvas.setExtent(QgsRectangle(2487615, 258361, 2666950, 588562))
+        replacement = QgsVectorLayer('Point?crs=EPSG:3857', 'OpenStreetMap', 'memory')
+        replacement.setExtent(QgsRectangle(-20037508, -20037508, 20037508, 20037508))
+        with patch.object(B, 'QgsRasterLayer', return_value=replacement):
+            B.set_basemap(self.iface, 'OpenStreetMap', 'synthetic', 'credits')
+        width = replacement.extent().width()
+        self.assertGreater(width, 1000)
+        self.assertLess(width, 500000)
 
     def test_valid_basemap_replacement_removes_only_previous_basemaps(self):
         old = self.layer('Old basemap')
@@ -1236,17 +1249,35 @@ class KeystoneFixesTests(unittest.TestCase):
     def test_snapping_chip_stores_vertex_edge_and_tolerance(self):
         from keystone_under_test.snapping import apply_snap, read_snap
         apply_snap(True, True, 15, False)
-        vertex, edge, tolerance, all_layers = read_snap()
+        vertex, edge, tolerance, all_layers, _units = read_snap()
         self.assertTrue(vertex)
         self.assertTrue(edge)
         self.assertEqual(tolerance, 15)
         self.assertFalse(all_layers)
         apply_snap(False, True, 8, True)
-        vertex, edge, tolerance, all_layers = read_snap()
+        vertex, edge, tolerance, all_layers, _units = read_snap()
         self.assertFalse(vertex)
         self.assertTrue(edge)
         self.assertEqual(tolerance, 8)
         self.assertTrue(all_layers)
+
+    def test_snapping_chip_keeps_map_units_and_per_layer_mode(self):
+        from qgis.core import Qgis, QgsSnappingConfig
+        from keystone_under_test.snapping import apply_snap
+        config = QgsSnappingConfig()
+        config.setTolerance(500)
+        config.setUnits(Qgis.MapToolUnit.Project)
+        config.setMode(Qgis.SnappingMode.AdvancedConfiguration)
+        config.setEnabled(True)
+        self.project.setSnappingConfig(config)
+        apply_snap(True, False, 500, None)
+        stored = self.project.snappingConfig()
+        self.assertEqual(stored.units(), Qgis.MapToolUnit.Project)
+        self.assertEqual(stored.mode(), Qgis.SnappingMode.AdvancedConfiguration)
+        self.assertEqual(stored.tolerance(), 500)
+        apply_snap(True, False, 500, True)
+        self.assertEqual(self.project.snappingConfig().mode(),
+                         Qgis.SnappingMode.AllLayers)
 
     def test_empty_sketch_is_the_only_right_click_the_menu_takes(self):
         from keystone_under_test.canvas_menu import _sketch_points
@@ -1403,6 +1434,182 @@ class KeystoneFixesTests(unittest.TestCase):
         from keystone_under_test import symbology_pane as pane_module
         self.assertEqual(pane_module.count_text(None, 'road'), '—')
         self.assertEqual(pane_module.count_text({'road': 2}, 'road'), '2')
+
+    def test_contents_search_keeps_the_map_themes_menu(self):
+        dock = QDockWidget(self.win)
+        body = QWidget()
+        body.setLayout(QVBoxLayout())
+        dock.setWidget(body)
+        themes = QMenu(self.win)
+        themes.addAction('Add Theme…')
+        themes.addMenu('Replace Theme')
+        bar = QToolBar(body)
+        hits = []
+        tools = {}
+        for name in panes.CONTENTS_ICONS:
+            if name in ('expand_all', 'collapse_all'):
+                action = QAction(name, bar)
+                action.setToolTip(name)
+                action.triggered.connect(lambda _=False, n=name: hits.append(n))
+                bar.addAction(action)
+                continue
+            tool = QToolButton()
+            if name == 'visibility':
+                tool.setMenu(themes)
+                tool.setToolTip('Manage Map Themes')
+                tool.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            elif name == 'filter_expression':
+                menu = QMenu(tool)
+                menu.addAction('Edit Filter Expression…')
+                tool.setMenu(menu)
+                tool.setCheckable(True)
+                tool.setToolTip('Filter legend by expression')
+            elif name.startswith('filter'):
+                menu = QMenu(tool)
+                menu.addAction(name)
+                tool.setMenu(menu)
+            bar.addWidget(tool)
+            tools[name] = tool
+        model = Mock()
+        model.layerTreeNodeFont.return_value = QFont()
+        model.testFlag.return_value = False
+        view = Mock()
+        view.proxyModel.return_value = Mock()
+        view.layerTreeModel.return_value = model
+        view.viewport.return_value = Mock()
+        self.iface.layerTreeView.return_value = view
+        self.win.show()
+        dock.show()
+        self.app.processEvents()
+        self.assertTrue(bar.isVisible())
+        changes = Changes()
+
+        class Views(QWidget):
+            def __init__(self, *_args):
+                super().__init__()
+                self.header = QWidget()
+                self.remove = Mock()
+
+        with patch.object(panes, 'ContentsViews', Views), \
+                patch.object(panes, 'LayerMenuIcons'), \
+                patch.object(panes, 'RasterLegend'):
+            panes._dress_contents(changes, self.iface, dock)
+        row = body.findChild(QWidget, 'ArcSkinPaneSearch')
+        theme_button = row.layout().itemAt(0).widget()
+        filter_button = row.layout().itemAt(1).widget()
+        expression = row.layout().itemAt(2).widget()
+        expand = row.layout().itemAt(3).widget()
+        self.assertIs(theme_button.menu(), themes)
+        self.assertEqual(theme_button.toolTip(), 'Manage Map Themes')
+        themes.addAction('Night')
+        self.assertIn('Night', [a.text() for a in theme_button.menu().actions()])
+        texts = [a.text() for a in filter_button.menu().actions()
+                 if not a.isSeparator()]
+        self.assertEqual(texts, ['filter'])
+        self.assertIs(expression, tools['filter_expression'])
+        self.assertIn('Edit Filter Expression…',
+                      [a.text() for a in expression.menu().actions()])
+        expand.click()
+        self.assertEqual(hits, ['expand_all'])
+        self.assertFalse(bar.isVisible())
+        changes.undo()
+        self.app.processEvents()
+        self.assertFalse(sip.isdeleted(themes))
+        self.assertFalse(sip.isdeleted(expression))
+        self.assertIn(expression, [bar.widgetForAction(a) for a in bar.actions()])
+        self.assertIn('Add Theme…', [a.text() for a in themes.actions()])
+        self.assertTrue(bar.isVisible())
+
+    def test_annotation_menu_lists_tools_added_later(self):
+        bar = QToolBar('Annotations', self.win)
+        bar.addAction(QAction('Select Annotations', bar))
+        bar.addSeparator()
+        tool = QToolButton(toolTip='Create Marker')
+        menu = QMenu(tool)
+        menu.addAction('Marker')
+        tool.setMenu(menu)
+        bar.addWidget(tool)
+        shown = QMenu()
+        ribbon.fill_annotation_menu(shown, bar)
+        menu.addAction('Text')
+        ribbon.fill_annotation_menu(shown, bar)
+        sub = next(a.menu() for a in shown.actions() if a.menu())
+        self.assertEqual([a.text() for a in sub.actions()], ['Marker', 'Text'])
+        self.assertEqual(shown.actions()[0].text(), 'Select Annotations')
+
+    def test_toolbar_menu_includes_the_buttons_own_action(self):
+        bar = QToolBar('Mesh', self.win)
+        tool = QToolButton()
+        default = QAction('Edit Mesh', tool)
+        tool.setDefaultAction(default)
+        menu = QMenu(tool)
+        menu.addAction('Settings')
+        tool.setMenu(menu)
+        bar.addWidget(tool)
+        plain = QToolButton()
+        plain.addAction(QAction('Select by Polygon', plain))
+        bar.addWidget(plain)
+        shown = QMenu()
+        ribbon.fill_annotation_menu(shown, bar)
+        sub = next(a.menu() for a in shown.actions() if a.menu())
+        self.assertEqual([a.text() for a in sub.actions()],
+                         ['Edit Mesh', 'Settings'])
+        self.assertEqual(shown.actions()[-1].text(), 'Select by Polygon')
+
+    def test_snapping_options_opens_the_qgis_dialog(self):
+        opened = []
+        action = QAction('Snapping Options…', self.win)
+        action.setObjectName('mActionSnappingOptions')
+        action.triggered.connect(lambda: opened.append(True))
+        self.win.addAction(action)
+        shell = QWidget(self.win, objectName='mSnappingWidget')
+        ribbon.open_snapping_dialog(self.win)
+        self.assertEqual(opened, [True])
+        self.assertIs(shell.parent(), self.win)
+
+    def test_footer_borrows_rotation_and_puts_it_back(self):
+        from qgis.PyQt.QtWidgets import QDoubleSpinBox
+        from keystone_under_test import mapview
+        rotation = QDoubleSpinBox(objectName='mRotationEdit')
+        self.win.statusBar().addPermanentWidget(rotation)
+        footer = mapview.MapFooter(self.iface)
+        self.assertIs(rotation.parent(), footer)
+        footer.remove()
+        self.app.processEvents()
+        self.assertFalse(sip.isdeleted(rotation))
+        self.assertIs(rotation.parent(), self.win.statusBar())
+
+    def test_a_label_tool_can_be_turned_off(self):
+        from qgis.PyQt.QtWidgets import QActionGroup
+        group = QActionGroup(self.win)
+        group.setExclusive(True)
+        move = QAction('Move', self.win)
+        move.setCheckable(True)
+        move.setObjectName('mActionMoveLabel')
+        group.addAction(move)
+        move.setChecked(True)
+        ribbon.release_checked(move)
+        self.assertFalse(move.isChecked())
+        self.assertTrue(group.isExclusive())
+
+        class Tool:
+            def __init__(self, action):
+                self._action = action
+
+            def action(self):
+                return self._action
+
+        move.setChecked(True)
+        ribbon.clear_label_tools(self.win, Tool(move))
+        self.assertTrue(move.isChecked())
+        select = QAction('Select', self.win)
+        select.setCheckable(True)
+        select.setObjectName('mActionSelectFeatures')
+        group.addAction(select)
+        select.setChecked(True)
+        ribbon.clear_label_tools(self.win, Tool(None))
+        self.assertFalse(select.isChecked())
+        self.assertFalse(move.isChecked())
 
 
 if __name__ == '__main__':

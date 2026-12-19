@@ -36,7 +36,7 @@ from qgis.PyQt.QtWidgets import (
     QFormLayout, QFrame, QHBoxLayout, QLabel, QToolButton,
 )
 
-from .snapping import apply_snap, read_snap
+from .snapping import apply_snap, is_pixel_tolerance, read_snap, unit_suffix
 from .util import pro_icon, tr
 
 CAPTURE, VERTEX = "capture", "vertex"
@@ -312,7 +312,7 @@ class SketchToolbar(QFrame):
 
 
 class SnapChip(QFrame):
-    """Vertex, edge, pixel tolerance, and which layers snap."""
+    """Vertex, edge, tolerance in the project's units, and which layers snap."""
 
     def __init__(self, parent):
         super().__init__(parent, Qt.WindowType.Popup)
@@ -321,8 +321,8 @@ class SnapChip(QFrame):
         self.vertex = QCheckBox(tr("Vertex"))
         self.edge = QCheckBox(tr("Edge"))
         self.tolerance = QDoubleSpinBox()
-        self.tolerance.setRange(1, 100)
-        self.tolerance.setSuffix(tr(" px"))
+        self.tolerance.setRange(0, 1e9)
+        self.tolerance.setDecimals(3)
         self.layers = QComboBox()
         self.layers.addItem(tr("Active layer"), False)
         self.layers.addItem(tr("All layers"), True)
@@ -331,16 +331,18 @@ class SnapChip(QFrame):
         form.addRow(tr("Tolerance"), self.tolerance)
         form.addRow(tr("Snap to"), self.layers)
         for widget in (self.vertex, self.edge):
-            widget.toggled.connect(self._apply)
-        self.tolerance.valueChanged.connect(self._apply)
-        self.layers.currentIndexChanged.connect(self._apply)
+            widget.toggled.connect(lambda *_: self._apply(False))
+        self.tolerance.valueChanged.connect(lambda *_: self._apply(False))
+        self.layers.currentIndexChanged.connect(lambda *_: self._apply(True))
         self._loading = False
 
     def show_for(self, anchor):
         self._loading = True
-        vertex, edge, tolerance, all_layers = read_snap()
+        vertex, edge, tolerance, all_layers, units = read_snap()
         self.vertex.setChecked(vertex)
         self.edge.setChecked(edge)
+        self.tolerance.setDecimals(0 if is_pixel_tolerance(units) else 3)
+        self.tolerance.setSuffix(unit_suffix(units))
         self.tolerance.setValue(tolerance or 12)
         self.layers.setCurrentIndex(1 if all_layers else 0)
         self._loading = False
@@ -348,11 +350,13 @@ class SnapChip(QFrame):
         self.move(anchor.mapToGlobal(anchor.rect().bottomLeft()))
         self.show()
 
-    def _apply(self, *_args):
+    def _apply(self, set_mode):
         if self._loading:
             return
+        # The layer choice is the only control that may change snapping mode.
+        mode = bool(self.layers.currentData()) if set_mode else None
         apply_snap(self.vertex.isChecked(), self.edge.isChecked(),
-                   self.tolerance.value(), bool(self.layers.currentData()))
+                   self.tolerance.value(), mode)
 
 
 def sketch_toolbar(iface, changes):

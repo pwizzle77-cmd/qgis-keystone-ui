@@ -15,7 +15,7 @@ from qgis.core import (
     Qgis, QgsLayerTree, QgsMapThemeCollection, QgsPointXY, QgsProject,
     QgsSettings, QgsVectorLayer,
 )
-from qgis.gui import QgsMapCanvas, QgsMapCanvasItem
+from qgis.gui import QgsMapCanvas, QgsMapCanvasItem, QgsStatusBar
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QEvent, QLocale, QMargins, QSize, Qt, QTimer
 from qgis.PyQt.QtGui import QAction, QActionGroup, QColor, QPen
@@ -378,10 +378,11 @@ def _mirror(button, action):
 class MapFooter(QWidget):
     """Status strip under the map, laid out like Pro's map view status bar.
 
-    Left: scale | tray toggles (snapping, grid, constraints) | coordinates
-    you can type in, with a display-unit menu, and the coordinate system.
-    Right: selected features (click to zoom) | clear selection | pause |
-    drawing indicator that turns into refresh.
+    Left: scale, map rotation, magnifier | tray toggles (snapping, grid,
+    constraints) | coordinates you can type in, with a display-unit menu,
+    and the coordinate system. Right: background tasks | selected features
+    (click to zoom) | clear selection | pause | drawing indicator that
+    turns into refresh.
     """
 
     def __init__(self, iface):
@@ -393,6 +394,12 @@ class MapFooter(QWidget):
         if not coords.is_valid(self.unit):
             self.unit = "dd"
         self.scale = ScaleBox(canvas)
+        rotation = win.findChild(QWidget, "mRotationEdit")
+        magnifier = win.findChild(QWidget, "mMagnifierWidget")
+        tasks = _task_button(win)
+        # QGIS widgets. remove() puts them back before this footer is deleted.
+        self._borrowed = [w for w in (rotation, magnifier, tasks)
+                          if w is not None]
 
         snapping = tool_button("snapping", tr("Snapping"), True)
         _mirror(snapping, win.findChild(QAction, "EnableSnappingAction"))
@@ -438,12 +445,17 @@ class MapFooter(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(6, 1, 6, 1)
         row.setSpacing(4)
-        for item in (self.scale, None, snapping, grid, constraints, None,
-                     self.coords, units, None, self.crs):
+        left = [self.scale]
+        left.extend(w for w in (rotation, magnifier) if w is not None)
+        left.extend((None, snapping, grid, constraints, None,
+                     self.coords, units, None, self.crs))
+        for item in left:
             row.addWidget(item or separator())
         row.addStretch()
-        for item in (self.selected, None, self.clear, None, pause, None,
-                     self.stop_button, self.refresh_button):
+        right = [tasks] if tasks is not None else []
+        right.extend((self.selected, None, self.clear, None, pause, None,
+                      self.stop_button, self.refresh_button))
+        for item in right:
             row.addWidget(item or separator())
 
         canvas.xyCoordinates.connect(self.show_coordinates)
@@ -537,8 +549,23 @@ class MapFooter(QWidget):
             self.canvas.extentsChanged.disconnect(self.grid.follow)
             self.canvas.scene().removeItem(self.grid)
             self.grid = None
+        self._restore_borrowed()
         self.hide()
         self.deleteLater()
+
+    def _restore_borrowed(self):
+        """Put rotation, magnifier and the task button back on the status bar."""
+        win = self.iface.mainWindow()
+        qgs_bar = win.findChild(QgsStatusBar)
+        for widget in self._borrowed:
+            if sip.isdeleted(widget):
+                continue
+            widget.setParent(None)
+            if qgs_bar is not None:
+                qgs_bar.addPermanentWidget(
+                    widget, 0, QgsStatusBar.Anchor.AnchorRight)
+            else:
+                win.statusBar().addPermanentWidget(widget, 0)
 
     def _drawing_started(self):
         self.stop_button.show()
@@ -636,6 +663,14 @@ class MapAttribution(QWidget):
         QgsProject.instance().layersRemoved.disconnect(self.refresh)
         self.hide()
         self.deleteLater()
+
+
+def _task_button(win):
+    """Background-task button. QGIS gives it no object name."""
+    for widget in win.statusBar().findChildren(QWidget):
+        if widget.metaObject().className() == "QgsTaskManagerStatusBarWidget":
+            return widget
+    return None
 
 
 def frame_map(iface, changes):
