@@ -46,8 +46,10 @@ def _sketch_points(tool):
     try:
         if sip.isdeleted(tool):
             return None
-    except Exception:  # noqa: BLE001 - a test double is not a SIP object
-        pass
+    except Exception as err:  # noqa: BLE001 - a test double is not a SIP object
+        QgsMessageLog.logMessage(
+            f"canvas menu: could not tell if the map tool was deleted: {err!r}",
+            "Keystone", Qgis.MessageLevel.Info)
     size = getattr(tool, "size", None)
     getter = getattr(tool, "captureCurve", None)
     if not callable(size) and not callable(getter):
