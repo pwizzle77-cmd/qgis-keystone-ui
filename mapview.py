@@ -61,8 +61,18 @@ class ViewTabs(QTabBar):
         project.writeProject.connect(self._project_checks)
         project.cleared.connect(self._forget)
         project.layerTreeRoot().visibilityChanged.connect(self._edited)
-        timer = QTimer(self, interval=1000)
-        timer.timeout.connect(self.refresh)
+        self._tops = ()
+        self._soon = QTimer(self, singleShot=True, interval=200)
+        self._soon.timeout.connect(self.refresh)
+        self._layout_signals = []
+        win = iface.mainWindow()
+        win.installEventFilter(self)
+        self._watch_layouts()
+        # Re-hide a map dock the user opened, and notice a top-level 3D
+        # window. Dock and layout changes schedule refresh themselves.
+        # Walking every dock here took about 50 ms on the GUI thread.
+        timer = QTimer(self, interval=3000)
+        timer.timeout.connect(self._poll)
         timer.start()
         self.refresh()
 
@@ -81,6 +91,50 @@ class ViewTabs(QTabBar):
             views.append((designer.masterLayout().name(), "new_layout",
                           designer.window()))
         return views
+
+    def eventFilter(self, watched, event):  # noqa: N802 (Qt API name)
+        if event.type() in (QEvent.Type.ChildAdded, QEvent.Type.ChildRemoved) \
+                and isinstance(event.child(), QDockWidget):
+            self._schedule()
+        return False
+
+    def _watch_layouts(self):
+        for name in ("layoutDesignerOpened", "layoutDesignerWillBeClosed",
+                     "layoutDesignerClosed"):
+            signal = getattr(self.iface, name, None)
+            if signal is None or not hasattr(signal, "connect"):
+                continue
+            try:
+                signal.connect(self._schedule)
+            except TypeError:
+                continue
+            self._layout_signals.append(signal)
+
+    def _schedule(self, *_):
+        self._soon.start()
+
+    def _top_ids(self):
+        """Top-level windows and whether each is shown, ignoring menus and tooltips."""
+        ids = []
+        for widget in QApplication.topLevelWidgets():
+            name = widget.metaObject().className()
+            if name in ("QMenu", "QTipLabel", "QToolTip"):
+                continue
+            ids.append((id(widget), widget.isVisible()))
+        return tuple(ids)
+
+    def _poll(self):
+        """Hide a map dock that was shown again, without scanning every widget."""
+        for _title, icon, dock in self.views[1:]:
+            if icon != "new_map" or dock is None or sip.isdeleted(dock):
+                continue
+            if dock.isVisible():
+                dock.hide()
+                self.hidden.append(dock)
+        tops = self._top_ids()
+        if tops != self._tops:
+            self._tops = tops
+            self.refresh()
 
     def refresh(self):
         # Keep the tabs' order: QGIS reorders its list of canvases.
@@ -111,6 +165,7 @@ class ViewTabs(QTabBar):
         self.setCurrentIndex(windows.index(self.active))
         self.blockSignals(False)
         self._paint_close_buttons()
+        self._tops = self._top_ids()
 
     def _paint_close_buttons(self, *_):
         """White cross on the (blue) current tab, grey on the others."""
@@ -242,6 +297,15 @@ class ViewTabs(QTabBar):
     def restore(self):
         """Back to the main map; hidden map views become panels again."""
         self.show_map(None)
+        win = self.iface.mainWindow()
+        if win is not None and not sip.isdeleted(win):
+            win.removeEventFilter(self)
+        for signal in self._layout_signals:
+            try:
+                signal.disconnect(self._schedule)
+            except (TypeError, RuntimeError):
+                pass
+        self._layout_signals = []
         project = QgsProject.instance()
         project.writeProject.disconnect(self._project_checks)
         project.cleared.disconnect(self._forget)
@@ -300,6 +364,9 @@ class ScaleBox(QComboBox):
         self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.activated.connect(self.apply_item)
         self.lineEdit().returnPressed.connect(self.apply_text)
+        self._pending_scale = None
+        self._scale_timer = QTimer(self, singleShot=True, interval=40)
+        self._scale_timer.timeout.connect(self._flush_scale)
         canvas.scaleChanged.connect(self.show_scale)
         self.show_scale(canvas.scale())
 
@@ -308,8 +375,19 @@ class ScaleBox(QComboBox):
         return "1:" + self.locale.toString(round(scale))
 
     def show_scale(self, scale):
-        """Follow the canvas."""
-        self.setEditText(self.text(scale))
+        """Follow the canvas, at most every 40 ms while a zoom is in progress."""
+        self._pending_scale = scale
+        if not self._scale_timer.isActive():
+            self._flush_scale()
+            self._scale_timer.start()
+
+    def _flush_scale(self):
+        scale = self._pending_scale
+        if scale is None:
+            return
+        text = self.text(scale)
+        if text != self.currentText():
+            self.setEditText(text)
 
     def apply_item(self, index):
         """Zoom to a scale picked from the list."""
@@ -515,7 +593,8 @@ class MapFooter(QWidget):
             text = coords.format_point(point, self.unit, self._map_crs())
         except Exception:  # outside the valid area of the projection
             text = "—"
-        self.coords.setText(text)
+        if text != self.coords.text():
+            self.coords.setText(text)
 
     def go_to_typed(self):
         """Centre the map on the coordinates typed into the footer."""

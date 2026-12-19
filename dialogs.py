@@ -10,10 +10,10 @@ undone for the tables still open when the skin is switched off.
 
 from qgis.core import QgsProject
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QLocale, QObject, Qt
+from qgis.PyQt.QtCore import QEvent, QLocale, QObject, Qt, QTimer
 from qgis.PyQt.QtGui import QAction, QFont, QGuiApplication
 from qgis.PyQt.QtWidgets import (
-    QApplication, QButtonGroup, QDialog, QHBoxLayout, QLabel, QMenu,
+    QApplication, QButtonGroup, QDialog, QDockWidget, QHBoxLayout, QLabel, QMenu,
     QSlider, QTableView, QToolBar, QToolButton, QWidget,
 )
 
@@ -238,24 +238,52 @@ class WindowDresser(QObject):
     def __init__(self, iface, changes):
         super().__init__(QApplication.instance())
         self.changes = Changes()
-        win = iface.mainWindow()
-        win.setProperty(ICONS_DONE, True)
+        self.win = iface.mainWindow()
+        self._dirty = False
+        self.win.setProperty(ICONS_DONE, True)
+        self.win.installEventFilter(self)
+        # One scan shortly after a dock or dialog appears. Focusing QGIS
+        # used to walk every widget in the main window, on every return.
+        self._scan = QTimer(self, singleShot=True, interval=200)
+        self._scan.timeout.connect(self._dress_main)
+        self._dress_main()
         for widget in QApplication.topLevelWidgets():
-            if widget.isVisible():
+            if widget.isVisible() and widget is not self.win:
                 dress_window(widget, self.changes)
         QGuiApplication.instance().focusWindowChanged.connect(self.dress)
         changes.add(self.stop)
+
+    def eventFilter(self, watched, event):  # noqa: N802 (Qt API name)
+        if watched is not self.win or event.type() != QEvent.Type.ChildAdded:
+            return False
+        if isinstance(event.child(), (QDialog, QDockWidget)):
+            self._dirty = True
+            self._scan.start()
+        return False
+
+    def _dress_main(self):
+        self._dirty = False
+        if not sip.isdeleted(self.win):
+            dress_window(self.win, self.changes)
 
     def dress(self, qwindow):
         """Dress the widget behind the window that just got focus."""
         if qwindow is None:
             return
         for widget in QApplication.topLevelWidgets():
-            if widget.windowHandle() is qwindow:
-                dress_window(widget, self.changes)
+            if widget.windowHandle() is not qwindow:
+                continue
+            if widget is self.win:
+                if self._dirty:
+                    self._dress_main()
+                return
+            dress_window(widget, self.changes)
 
     def stop(self):
         """Undo the attribute table changes, stop watching windows."""
         QGuiApplication.instance().focusWindowChanged.disconnect(self.dress)
+        self._scan.stop()
+        if not sip.isdeleted(self.win):
+            self.win.removeEventFilter(self)
         self.changes.undo()
         self.deleteLater()

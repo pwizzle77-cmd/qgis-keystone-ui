@@ -555,6 +555,56 @@ class KeystoneFixesTests(unittest.TestCase):
         self.assertTrue(labels[2].startswith('Parcels'))
         self.assertNotEqual(labels[2], str(parcel.id()))
 
+    def test_selection_chip_looks_up_on_the_next_turn(self):
+        from qgis.PyQt.QtCore import QPoint
+        from keystone_under_test import selection_chip as chip
+        box = chip.SelectionChip(self.iface)
+        calls = []
+        box._clicked = lambda pos: calls.append((pos.x(), pos.y()))
+        try:
+            box._after_highlight(QPoint(3, 4))
+            QTest.qWait(50)
+            self.assertEqual(calls, [(3, 4)])
+            with patch.object(self.canvas, "isDrawing", return_value=True):
+                calls.clear()
+                box._after_highlight(QPoint(5, 6))
+                QTest.qWait(50)
+                self.assertEqual(calls, [])
+                self.canvas.mapCanvasRefreshed.emit()
+                self.assertEqual(calls, [(5, 6)])
+                calls.clear()
+                box._after_highlight(QPoint(7, 8))
+                QTest.qWait(chip.CHIP_WAIT + 80)
+                self.assertEqual(calls, [(7, 8)])
+        finally:
+            box.stop()
+
+    def test_click_search_skips_a_layer_extent_that_misses_the_box(self):
+        from keystone_under_test import explore
+        layer = self.layer()
+        self.assertTrue(explore._misses(layer, QgsRectangle(100, 100, 110, 110)))
+        self.assertFalse(explore._misses(layer, QgsRectangle(-1, -1, 2, 2)))
+        empty = QgsVectorLayer("Point?crs=EPSG:3857", "Empty", "memory")
+        self.assertFalse(explore._misses(empty, QgsRectangle(0, 0, 1, 1)))
+
+    def test_save_all_repaints_the_saved_layer_and_one_joined_to_it(self):
+        from qgis.core import QgsVectorLayerJoinInfo
+        parcels = self.layer("Parcels")
+        owners = self.layer("Owners")
+        roads = self.layer("Roads")
+        self.assertEqual(
+            ribbon.layers_to_repaint([parcels], [parcels, owners, roads]),
+            [parcels])
+        info = QgsVectorLayerJoinInfo()
+        info.setJoinLayer(parcels)
+        info.setJoinFieldName("name")
+        info.setTargetFieldName("name")
+        info.setUsingMemoryCache(True)
+        self.assertTrue(owners.addJoin(info))
+        got = {layer.name() for layer in ribbon.layers_to_repaint(
+            [parcels], [parcels, owners, roads])}
+        self.assertEqual(got, {"Parcels", "Owners"})
+
     def test_attribute_table_dock_setting_turns_on_and_restores(self):
         from qgis.core import QgsSettings
         from keystone_under_test import docked_tables as tables
@@ -616,6 +666,63 @@ class KeystoneFixesTests(unittest.TestCase):
             self.assertNotIn('Split', point_texts)
             self.assertNotIn('Reshape', point_texts)
         finally:
+            icons.stop()
+            view.deleteLater()
+
+    def test_opening_right_release_does_not_run_the_top_layer_action(self):
+        from qgis.PyQt.QtCore import QEvent, QPoint, QPointF, Qt
+        from qgis.PyQt.QtGui import QMouseEvent
+        from qgis.PyQt.QtWidgets import QApplication
+        from qgis.core import QgsLayerTreeModel
+        from qgis.gui import QgsLayerTreeView
+        from keystone_under_test.contents_views import LayerMenuIcons
+        layer = QgsVectorLayer(
+            'Point?crs=EPSG:3857&field=name:string', 'Lots', 'memory')
+        self.project.addMapLayer(layer)
+        action = QAction(self.win)
+        action.setObjectName('mActionVertexToolActiveLayer')
+        view = QgsLayerTreeView(self.win)
+        view.setModel(QgsLayerTreeModel(self.project.layerTreeRoot(), view))
+        view.setCurrentLayer(layer)
+        menu = QMenu()
+        top = menu.addAction('Edit Vertices')
+        menu.addAction('Zoom')
+        hit = Mock()
+        top.triggered.connect(hit)
+        icons = LayerMenuIcons(view, Changes())
+        hints = QApplication.styleHints()
+        previous = hints.contextMenuTrigger()
+        hints.setContextMenuTrigger(Qt.ContextMenuTrigger.Release)
+        try:
+            icons.dress(menu)
+            menu.popup(QPoint(300, 200))
+            self.app.processEvents()
+            local = menu.actionGeometry(top).center()
+
+            def mouse(kind, button):
+                return QMouseEvent(
+                    kind, QPointF(local), QPointF(menu.mapToGlobal(local)),
+                    button,
+                    button if kind != QEvent.Type.MouseButtonRelease
+                    else Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier)
+
+            QApplication.sendEvent(menu, mouse(
+                QEvent.Type.MouseMove, Qt.MouseButton.NoButton))
+            QApplication.sendEvent(menu, mouse(
+                QEvent.Type.MouseButtonRelease, Qt.MouseButton.RightButton))
+            self.app.processEvents()
+            hit.assert_not_called()
+            self.assertTrue(menu.isVisible())
+            QApplication.sendEvent(menu, mouse(
+                QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton))
+            QApplication.sendEvent(menu, mouse(
+                QEvent.Type.MouseButtonRelease, Qt.MouseButton.LeftButton))
+            self.app.processEvents()
+            hit.assert_called_once()
+        finally:
+            hints.setContextMenuTrigger(previous)
+            menu.close()
             icons.stop()
             view.deleteLater()
 
@@ -707,6 +814,24 @@ class KeystoneFixesTests(unittest.TestCase):
                                    msg=f"{unit}: {text!r} -> {back.x()}")
             self.assertAlmostEqual(back.y(), point.y(), places=2,
                                    msg=f"{unit}: {text!r} -> {back.y()}")
+
+    def test_coordinate_readout_reuses_one_transform(self):
+        # The footer formats the pointer on every mouse move. The second
+        # call must not build another transform, and a new project context
+        # must not keep the old one.
+        crs = QgsCoordinateReferenceSystem("EPSG:3857")
+        point = QgsPointXY(-8238000, 4970000)
+        coords._transforms.clear()
+        with patch.object(coords, "QgsCoordinateTransform",
+                          wraps=coords.QgsCoordinateTransform) as made:
+            text = coords.format_point(point, "dd", crs)
+            self.assertGreater(made.call_count, 0)
+            built = made.call_count
+            self.assertEqual(coords.format_point(point, "dd", crs), text)
+            self.assertEqual(made.call_count, built)
+            QgsProject.instance().transformContextChanged.emit()
+            coords.format_point(point, "dd", crs)
+            self.assertGreater(made.call_count, built)
 
     def test_quick_access_toolbar_can_be_customized_and_is_kept(self):
         from qgis.core import QgsSettings

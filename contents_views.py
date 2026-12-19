@@ -20,10 +20,10 @@ from qgis.core import (
     QgsVectorLayer,
 )
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QCoreApplication, QObject, QSize, Qt, QTimer
+from qgis.PyQt.QtCore import QCoreApplication, QEvent, QObject, QSize, Qt, QTimer
 from qgis.PyQt.QtGui import QAction
 from qgis.PyQt.QtWidgets import (
-    QButtonGroup, QHBoxLayout, QLabel, QToolButton, QTreeWidget,
+    QApplication, QButtonGroup, QHBoxLayout, QLabel, QToolButton, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -271,6 +271,25 @@ def _tool_fits(layer, name):
         Qgis.GeometryType.Line, Qgis.GeometryType.Polygon)
 
 
+class _KeepOpeningRelease(QObject):
+    """Qt 6.11 runs the item under the cursor on the release that opened the menu."""
+
+    def __init__(self, menu):
+        super().__init__(menu)
+        self.pressed = False
+        menu.installEventFilter(self)
+
+    def eventFilter(self, watched, event):  # noqa: N802 (Qt API name)
+        kind = event.type()
+        if kind == QEvent.Type.MouseButtonPress:
+            self.pressed = True
+        elif (kind == QEvent.Type.MouseButtonRelease and not self.pressed
+              and QApplication.styleHints().contextMenuTrigger()
+              == Qt.ContextMenuTrigger.Release):
+            return True
+        return False
+
+
 class LayerMenuIcons(QObject):
     """Pro icons, plus edit shortcuts, on the Contents context menu."""
 
@@ -294,6 +313,7 @@ class LayerMenuIcons(QObject):
 
     def dress(self, menu):
         """Give the menu's entries Pro icons (QGIS's are kept for undo)."""
+        _KeepOpeningRelease(menu)
         for action in menu.actions():
             text = _menu_key(action.text())
             icon = (self.icons.get(action.objectName())

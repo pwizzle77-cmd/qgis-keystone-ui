@@ -9,14 +9,14 @@ Attributes act on it.
 """
 
 from qgis.core import (
-    Qgis, QgsApplication, QgsCoordinateTransform, QgsExpression,
+    Qgis, QgsApplication, QgsExpression,
     QgsExpressionContext, QgsExpressionContextUtils, QgsFeatureRequest,
-    QgsGeometry, QgsMessageLog, QgsPointXY, QgsProject, QgsRectangle,
+    QgsGeometry, QgsMessageLog, QgsPointXY, QgsRectangle,
     QgsVectorLayer,
 )
 from qgis.gui import QgsHighlight, QgsMapTool, QgsMapToolPan
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QPoint, Qt
+from qgis.PyQt.QtCore import QPoint, Qt, QTimer
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
     QDialog, QDockWidget, QHBoxLayout, QHeaderView, QLabel, QListWidget,
@@ -24,6 +24,7 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import coords
 from .util import pro_icon, tr
 
 MAX_FEATURES = 50
@@ -208,10 +209,17 @@ class ExploreTool(QgsMapToolPan):
             return
         if (event.pos() - press).manhattanLength() > CLICK_TOLERANCE:
             return   # a drag: panned
-        results = self.features_at(event.pos())
+        # After this event, so the lookup does not block the map painting.
+        pos = QPoint(event.pos())
+        QTimer.singleShot(0, lambda p=pos: self._popup_at(p))
+
+    def _popup_at(self, pos):
+        canvas = self.canvas()
+        if sip.isdeleted(canvas) or sip.isdeleted(self.popup) or canvas.mapTool() is not self:
+            return
+        results = self.features_at(pos)
         if results:
-            self.popup.set_results(results,
-                                   self.canvas().mapToGlobal(event.pos()))
+            self.popup.set_results(results, canvas.mapToGlobal(pos))
         elif self.popup.isVisible():
             self.popup.close()
 
@@ -264,6 +272,19 @@ def hit_request(layer, rect):
     return request
 
 
+def _misses(layer, rect):
+    """True when ``layer``'s extent is known and does not meet ``rect``.
+
+    An unknown extent is not a miss: the click still searches that layer.
+    """
+    try:
+        extent = layer.extent()
+    except Exception:  # noqa: BLE001 - a provider that cannot report an extent
+        return False
+    return (extent is not None and not extent.isEmpty()
+            and not extent.intersects(rect))
+
+
 def _indexed(layer):
     """False when the provider says this layer has no spatial index.
 
@@ -299,16 +320,20 @@ def features_at(canvas, pos, accept=None, indexed_only=False):
         if not layer.isInScaleRange(canvas.scale()):
             continue
         try:
-            to_layer = QgsCoordinateTransform(dest, layer.crs(),
-                                              QgsProject.instance())
-            rect = to_layer.transformBoundingBox(area)
-            probe = QgsGeometry(here)
-            probe.transform(to_layer)
-            tol = max(rect.width(), rect.height()) / 2
+            to_layer = coords.transformer(dest, layer.crs())
+            if to_layer is None:
+                rect, probe, tol = area, here, radius
+            else:
+                rect = to_layer.transformBoundingBox(area)
+                probe = QgsGeometry(here)
+                probe.transform(to_layer)
+                tol = max(rect.width(), rect.height()) / 2
         except Exception as err:  # noqa: BLE001 - an odd CRS
             QgsMessageLog.logMessage(
                 f"explore: skipping {layer.name()}, could not transform the probe area: {err!r}",
                 "Keystone", Qgis.MessageLevel.Info)
+            continue
+        if _misses(layer, rect):
             continue
         hits = []
         for feature in layer.getFeatures(hit_request(layer, rect)):

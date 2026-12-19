@@ -392,8 +392,8 @@ def active_pane(win):
 
 
 class PaneTitle(QWidget):
-    """Pro-style title bar for a pane: its name, then ▾ (pane menu),
-    float/dock and close buttons.
+    """Pro-style title bar for a pane: its name, then ▾ (pane menu)
+    and close. Double-click the title to float or dock.
 
     Qt gives a floating pane on Windows an ordinary window title bar,
     where a double-click maximises instead of docking and right-click shows
@@ -415,10 +415,8 @@ class PaneTitle(QWidget):
         row.addWidget(self.label, 1)
         self.menu_button = self._button("▾", tr("Pane options"),
                                         self._menu_at_button)
-        self.float_button = self._button("", tr("Float / Dock"), self.toggle)
         self.close_button = self._button("✕", tr("Close"), dock.close)
-        for button in (self.menu_button, self.float_button,
-                       self.close_button):
+        for button in (self.menu_button, self.close_button):
             row.addWidget(button)
         dock.windowTitleChanged.connect(self.label.setText)
         dock.topLevelChanged.connect(self._sync)
@@ -431,9 +429,6 @@ class PaneTitle(QWidget):
         return button
 
     def _sync(self, *_):
-        floating = is_floating(self.win, self.dock)
-        self.float_button.setText("⇲" if floating else "❐")
-        self.float_button.setToolTip(tr("Dock") if floating else tr("Float"))
         self.close_button.setVisible(bool(
             self.dock.features() & QDockWidget.DockWidgetFeature
             .DockWidgetClosable))

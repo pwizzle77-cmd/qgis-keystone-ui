@@ -913,6 +913,31 @@ class TitleRow(QWidget):
         self.project.setText(name)
 
 
+def layers_to_repaint(saved, layers):
+    """The saved layers, plus any layer joined to one of them.
+
+    Save All used to redraw every vector layer. A join still has to redraw,
+    because its labels show the other layer's fields.
+    """
+    ids = {layer.id() for layer in saved}
+    out = list(saved)
+    seen = set(ids)
+    for layer in layers:
+        if not isinstance(layer, QgsVectorLayer) or layer.id() in seen:
+            continue
+        try:
+            joins = layer.vectorJoins()
+        except Exception as err:  # noqa: BLE001 - a layer without joins
+            QgsMessageLog.logMessage(
+                f"ribbon: could not read joins on {layer.name()}: {err!r}",
+                "Keystone", Qgis.MessageLevel.Info)
+            continue
+        if any(join.joinLayerId() in ids for join in joins):
+            out.append(layer)
+            seen.add(layer.id())
+    return out
+
+
 # --------------------------------------------------------------------------
 # The ribbon
 # --------------------------------------------------------------------------
@@ -1154,12 +1179,12 @@ class Ribbon(QObject):
             if not (layer.isEditable() and layer.isModified()):
                 continue
             if layer.commitChanges(False):
-                saved.append(layer.name())
+                saved.append(layer)
             else:
                 failed.append((layer.name(), layer.commitErrors()))
                 layer.triggerRepaint()
-        for layer in QgsProject.instance().mapLayers().values():
-            if isinstance(layer, QgsVectorLayer) and saved:
+        for layer in layers_to_repaint(saved, QgsProject.instance().mapLayers().values()):
+            if not sip.isdeleted(layer):
                 layer.triggerRepaint()
         bar = self.iface.messageBar()
         if failed:

@@ -286,7 +286,7 @@ GPS toolbar. *Edit › Tools › Mesh* lists mesh editing. *Imagery › Tools* h
 
 ## Panes and docking
 
-- Every pane gets a Pro-style title bar with **▾** (pane menu), **Float/Dock** and **Close**.
+- Every pane gets a Pro-style title bar with **▾** (pane menu) and **Close**.
 - **Double-click** a pane's title to float it; double-click a floating pane's title to dock it back.
 - **Right-click** a title (or ▾): *Dock Left*, *Dock Right*, *Float*, *Dock All Floating Panes*, *Close*.
 - *View › Docking*: **Dock Floating Panes**, **Dock Left**, **Dock Right** (for the pane you last used).
@@ -380,7 +380,7 @@ Changed or added:
 | Share tab | Image, PDF, DXF, Layout | Adds Export Layout and Package Layers |
 | Attributes pane | — | Pro-style Attributes pane for the selection: feature list, vertical fields in the layer's form, multi-edit, Auto Apply |
 | Symbology pane | QGIS Layer Styling, retitled Symbology | Primary symbology, field, color scheme and class list in one pane. QGIS layer styling stays as Layer Styling, opened from More options |
-| Pane title bars | Qt / Windows title bars | Pro-style title bar on every pane (▾ menu, Float/Dock, Close); double-click docks a floating pane; Dock Left / Right / All Floating; panes float one at a time |
+| Pane title bars | Qt / Windows title bars | Pro-style title bar on every pane (▾ menu, Close); double-click floats or docks a pane; Dock Left / Right / All Floating; panes float one at a time |
 | Edit sketch | QGIS default (thin red rubber band) | Esri-style green sketch line and fill, circle vertex markers (QGIS defaults only; restored when switched off) |
 | Rebuild | Switch off and on | **Plugins › Keystone › Rebuild Ribbon** picks up plugins enabled after start-up |
 | ArcSkin | — | Switching Keystone on turns ArcSkin's look off (both at once would fight over the window) |

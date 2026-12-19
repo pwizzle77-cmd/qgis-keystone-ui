@@ -46,9 +46,45 @@ def _number(value, digits):
     return QLocale().toString(value, "f", digits)
 
 
+_transforms = {}
+_listening = False
+
+
+def _listen():
+    """Drop cached transforms when the project datum context changes."""
+    global _listening
+    if _listening:
+        return
+    project = QgsProject.instance()
+    project.transformContextChanged.connect(_transforms.clear)
+    project.cleared.connect(_transforms.clear)
+    _listening = True
+
+
+def transformer(source, target):
+    """Transform from ``source`` to ``target``, or None when they are the same CRS.
+
+    The same object is reused until the project transform context changes.
+    The map footer and a sketch rebuild one on every mouse move otherwise.
+    """
+    _listen()
+    src = source.authid() or source.toWkt()
+    dst = target.authid() or target.toWkt()
+    if src and src == dst:
+        return None
+    key = (src, dst)
+    found = _transforms.get(key)
+    if found is None:
+        found = QgsCoordinateTransform(source, target, QgsProject.instance())
+        _transforms[key] = found
+    return found
+
+
 def _transform(point, source, target):
-    return QgsCoordinateTransform(source, target,
-                                  QgsProject.instance()).transform(point)
+    found = transformer(source, target)
+    if found is None:
+        return QgsPointXY(point)
+    return found.transform(point)
 
 
 def _utm_crs(zone, north):

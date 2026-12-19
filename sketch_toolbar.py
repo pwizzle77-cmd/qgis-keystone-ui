@@ -24,7 +24,7 @@ keyboard focus, as in Pro.
 """
 
 from qgis.core import (
-    Qgis, QgsCoordinateTransform, QgsDistanceArea, QgsMessageLog,
+    Qgis, QgsDistanceArea, QgsMessageLog,
     QgsPointXY, QgsProject, QgsVectorLayer,
 )
 from qgis.gui import QgsMapToolCapture
@@ -36,6 +36,7 @@ from qgis.PyQt.QtWidgets import (
     QFormLayout, QFrame, QHBoxLayout, QLabel, QToolButton,
 )
 
+from . import coords
 from .snapping import apply_snap, is_pixel_tolerance, read_snap, unit_suffix
 from .util import pro_icon, tr
 
@@ -160,6 +161,9 @@ class SketchToolbar(QFrame):
         canvas.mapToolSet.connect(self._tool_set)
         canvas.xyCoordinates.connect(self._on_xy)
         canvas.installEventFilter(self)
+        self._measure = None
+        self._measure_key = None
+        self._crs_warned = set()
         self._tool_set(canvas.mapTool(), None)
 
     # ------------------------------------------------------------- showing
@@ -237,30 +241,41 @@ class SketchToolbar(QFrame):
         getter = getattr(tool, "captureCurve", None)
         curve = getter() if callable(getter) else None
         if curve is None or curve.numPoints() < 1:
-            self.length.setText("")
+            if self.length.text():
+                self.length.setText("")
             return
         last = curve.endPoint()
         layer = self.iface.activeLayer()
         origin = QgsPointXY(last.x(), last.y())
+        dest = self.canvas.mapSettings().destinationCrs()
         if isinstance(layer, QgsVectorLayer):
             try:
-                origin = QgsCoordinateTransform(
-                    layer.crs(), self.canvas.mapSettings().destinationCrs(),
-                    QgsProject.instance()).transform(origin)
+                tr = coords.transformer(layer.crs(), dest)
+                if tr is not None:
+                    origin = tr.transform(origin)
             except Exception as err:  # noqa: BLE001 - an odd CRS
-                QgsMessageLog.logMessage(
-                    f"sketch length kept the layer CRS: {err!r}",
-                    "Keystone", Qgis.MessageLevel.Info)
-        measure = QgsDistanceArea()
-        measure.setSourceCrs(self.canvas.mapSettings().destinationCrs(),
-                             QgsProject.instance().transformContext())
-        measure.setEllipsoid(QgsProject.instance().ellipsoid())
-        meters = measure.measureLine(origin, point)
+                if layer.id() not in self._crs_warned:
+                    self._crs_warned.add(layer.id())
+                    QgsMessageLog.logMessage(
+                        f"sketch length kept the layer CRS: {err!r}",
+                        "Keystone", Qgis.MessageLevel.Info)
+        meters = self._meters(dest, origin, point)
         text = f"{meters / 1000:.2f} km" if meters >= 1000 else f"{meters:.1f} m"
         if text != self.length.text():
             self.length.setText(text)
             self.adjustSize()
             self._place()
+
+    def _meters(self, crs, origin, point):
+        key = (crs.authid() or crs.toWkt(), QgsProject.instance().ellipsoid())
+        measure = self._measure
+        if self._measure_key != key or measure is None:
+            measure = QgsDistanceArea()
+            measure.setSourceCrs(crs, QgsProject.instance().transformContext())
+            measure.setEllipsoid(key[1])
+            self._measure = measure
+            self._measure_key = key
+        return measure.measureLine(origin, point)
 
     def finish(self):
         """End the sketch: QGIS finishes a feature on a right-click.

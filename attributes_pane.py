@@ -25,7 +25,7 @@ from qgis.core import (
 from qgis.gui import QgsAttributeEditorContext, QgsAttributeForm, QgsEditorWidgetWrapper
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QEvent, QObject, Qt, QTimer
-from qgis.PyQt.QtGui import QAction
+from qgis.PyQt.QtGui import QAction, QCursor
 from qgis.PyQt.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDockWidget, QLabel, QLineEdit,
     QScrollArea, QSizePolicy, QSplitter, QToolButton, QTreeWidget,
@@ -305,23 +305,46 @@ def layer_is_checked(layer):
 
 
 class _EditOnClick(QObject):
-    """Application event filter: a press inside the pane's fields while
-    the layer is not editable starts editing (QGIS disables the widgets of
-    a read-only layer, so they would never see the click themselves)."""
+    """A press on the pane's fields starts editing when the layer is read-only.
+
+    QGIS disables those widgets, so they would never see the click. The
+    filter sits on the form's own widgets: an application-wide filter ran
+    this Python code on every mouse move and every paint in QGIS.
+    """
 
     def __init__(self, pane):
         super().__init__(pane)
         self.pane = pane
-        QApplication.instance().installEventFilter(self)
+        self.watched = []
+        # Disabled fields never receive the click; the scroll viewport does.
+        pane.scroll.viewport().installEventFilter(self)
+
+    def watch(self, form):
+        """Also watch containers inside the form. They get the click when a field is disabled and they themselves are enabled."""
+        self.unwatch()
+        if form is None or sip.isdeleted(form):
+            return
+        widgets = [form] + form.findChildren(QWidget)
+        for widget in widgets:
+            widget.installEventFilter(self)
+        self.watched = widgets
+
+    def unwatch(self):
+        for widget in self.watched:
+            if not sip.isdeleted(widget):
+                widget.removeEventFilter(self)
+        self.watched = []
 
     def eventFilter(self, watched, event):  # noqa: N802 (Qt API name)
-        if (event.type() == QEvent.Type.MouseButtonPress
-                and isinstance(watched, QWidget)):
+        if event.type() == QEvent.Type.MouseButtonPress:
             self.pane.pressed_in(watched)
         return False
 
     def stop(self):
-        QApplication.instance().removeEventFilter(self)
+        self.unwatch()
+        view = self.pane.scroll.viewport()
+        if view is not None and not sip.isdeleted(view):
+            view.removeEventFilter(self)
 
 
 class AttributesPane(QDockWidget):
@@ -576,6 +599,7 @@ class AttributesPane(QDockWidget):
     def _clear_form(self):
         self.discard_button.hide()
         self._form_pending = False
+        self.click_filter.unwatch()
         if self.form is not None and not sip.isdeleted(self.form):
             self.form.deleteLater()
         self.form = None
@@ -608,6 +632,7 @@ class AttributesPane(QDockWidget):
         """Show each lookup as its label. The hidden text field keeps the key."""
         if self.form is None or sip.isdeleted(self.form) or self.form_fid is None:
             return
+        added = False
         for index in range(layer.fields().count()):
             setup = layer.editorWidgetSetup(index)
             config = _lookup_config(setup)
@@ -632,13 +657,17 @@ class AttributesPane(QDockWidget):
                     box.deleteLater()
                     continue
                 self._relation_boxes[field_name] = box
+                added = True
             box.show_current(key, name)
+        if added:
+            self.click_filter.watch(self.form)
 
     def _set_form(self, form, layer, fid):
         self._clear_form()
         form.hideButtonBox()
         self.form, self.form_layer, self.form_fid = form, layer, fid
         self.scroll.setWidget(form)
+        self.click_filter.watch(form)
         self._update_hint()
 
     def _show_feature(self, layer, fid):
@@ -708,7 +737,11 @@ class AttributesPane(QDockWidget):
                 or sip.isdeleted(layer) or layer.isEditable()
                 or not self.auto.isChecked() or not _layer_editable(layer)):
             return
-        if widget is form or form.isAncestorOf(widget):
+        inside = widget is form or form.isAncestorOf(widget)
+        # A disabled field hands the click to the scroll viewport.
+        over = (widget is self.scroll.viewport()
+                and form.rect().contains(form.mapFromGlobal(QCursor.pos())))
+        if inside or over:
             layer.startEditing()   # the form enables its widgets itself
             self.iface.setActiveLayer(layer)
             self._update_hint()

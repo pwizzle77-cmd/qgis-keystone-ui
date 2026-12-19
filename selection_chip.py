@@ -29,6 +29,8 @@ from .util import pro_icon, tr
 
 SELECT_ACTION = "mActionSelectFeatures"
 CHIP_OFFSET = QPoint(14, 14)   # from the click, like Pro's chip
+# A basemap that keeps drawing must not hold the chip back past this.
+CHIP_WAIT = 200
 
 
 def menu_labels(hits):
@@ -137,39 +139,57 @@ class SelectionChip(QObject):
         return False
 
     def _after_highlight(self, pos):
-        """Look for overlapping features once the selection has been drawn.
+        """Look up overlapping features once this click has been handled.
 
-        Scanning every layer here used to run before the map could paint.
+        The lookup used to run inside the mouse event, before the map could
+        paint, and then waited out a full redraw that a selection often
+        never starts. Yield once so the highlight can paint, then look.
+        If the map is mid-draw, wait for that draw or CHIP_WAIT.
         """
+        self._cancel_lookup()
         if sip.isdeleted(self.canvas):
             return
+        token = object()
+        self._lookup = token
 
-        def go(*_):
-            if go.ran or sip.isdeleted(self.canvas):
+        def go(done=False):
+            if self._lookup is not token or go.ran or sip.isdeleted(self.canvas):
                 return
-            if self.canvas.isDrawing():
-                QTimer.singleShot(100, go)
-                return
-            go.tries += 1
-            if not go.painted and go.tries < 8:
-                QTimer.singleShot(100, go)
+            if self.canvas.isDrawing() and not done:
                 return
             go.ran = True
-            try:
-                self.canvas.mapCanvasRefreshed.disconnect(painted)
-            except (TypeError, RuntimeError):
-                pass
+            self._cancel_lookup()
             self._clicked(pos)
 
-        def painted(*_):
-            go.painted = True
-            go()
+        def refreshed(*_):
+            go(True)
+
+        def give_up():
+            if self._lookup is token:
+                go(True)
 
         go.ran = False
-        go.tries = 0
-        go.painted = False
-        self.canvas.mapCanvasRefreshed.connect(painted)
-        QTimer.singleShot(100, go)
+        self._refreshed = refreshed
+        try:
+            self.canvas.mapCanvasRefreshed.connect(refreshed)
+        except (TypeError, RuntimeError) as err:
+            self._refreshed = None
+            QgsMessageLog.logMessage(
+                f"selection_chip: mapCanvasRefreshed was not connected: {err!r}",
+                "Keystone", Qgis.MessageLevel.Info)
+        QTimer.singleShot(0, go)
+        QTimer.singleShot(CHIP_WAIT, give_up)
+
+    def _cancel_lookup(self):
+        refreshed = getattr(self, "_refreshed", None)
+        self._refreshed = None
+        self._lookup = None
+        if refreshed is None or sip.isdeleted(self.canvas):
+            return
+        try:
+            self.canvas.mapCanvasRefreshed.disconnect(refreshed)
+        except (TypeError, RuntimeError):
+            pass
 
     def _clicked(self, pos):
         if sip.isdeleted(self.canvas) or not self._select_tool_active():
@@ -262,6 +282,7 @@ class SelectionChip(QObject):
         self.iface.setActiveLayer(layer)
 
     def stop(self):
+        self._cancel_lookup()
         try:
             self.canvas.mapToolSet.disconnect(self.hide)
             self.canvas.extentsChanged.disconnect(self.hide)
